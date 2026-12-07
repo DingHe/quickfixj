@@ -22,6 +22,9 @@ package quickfix.examples.banzai;
 import javax.swing.table.AbstractTableModel;
 import java.util.HashMap;
 
+// 成交回报表格数据模型类
+// 核心职责是将业务层的 Execution（成交执行记录）对象集合适配并暴露给 Swing 成交表格（JTable）显示，
+// 同时通过多个 HashMap 维护行号、成交记录 ID 以及交易所执行编号（ExchangeID）之间的映射关系，并在添加新成交时基于 ExchangeID 进行去重，随后通知表格视图刷新。
 public class ExecutionTableModel extends AbstractTableModel {
 
     private final static int SYMBOL = 0;

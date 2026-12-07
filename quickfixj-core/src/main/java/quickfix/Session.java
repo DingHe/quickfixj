@@ -88,17 +88,24 @@ import static quickfix.LogUtil.logThrowable;
  * stopped), even across resets (which reset its internal state, such as
  * the sequence number).
  */
+// quickfix.Session 是 QuickFIX/J 中FIX 会话通信的核心抽象类（实现了 Closeable 接口）。它代表与对端（Counterparty）之间的一条逻辑 FIX 会话通道，承担以下核心职责：
+// 会话生命周期与跨连接管理：一个逻辑会话通常从序列号 1 开始，直到会话重置（Reset）结束；而 Session 实例在首次创建并按 SessionID 注册后，在整个连接器（Connector）生命周期内持续存在，即使经历多次底层网络连接断开/重连或会话重置也保持注册。
+// 消息序号与错误恢复：配合 SessionState、MessageStore、MessageQueue 管理入站/出站消息序列号（MsgSeqNum）、心跳（HeartBtInt）、超时检测与重传机制，并在连接建立、登录、登出、断开或跨交易时段时执行自动重置检查。
+// 配置项与校验规则承载：定义了大量 SETTING_* 配置常量（涵盖心跳、延迟检测、CompID 校验、交易时段调度、数据字典与字段校验、序列号重置、重传分块、FIXT 1.1 应用版本等），并在构造时将这些配置转化为实例字段与状态监听机制。
+// 解耦传输层与业务层：通过 Responder 抽象底层网络读写（如 MINA 连接器/接收器），通过 Application 回调向业务层投递会话与消息事件，并提供静态 sendToTarget(...) 系列方法按会话或 CompID 路由发送消息。
 public class Session implements Closeable {
 
     /**
      * Session setting for heartbeat interval (in seconds).
      */
+    // 心跳间隔配置键（单位：秒），对应 FIX 心跳机制。
     public static final String SETTING_HEARTBTINT = "HeartBtInt";
 
     /**
      * Session setting for enabling message latency checks. Values are "Y" or
      * "N".
      */
+    // 是否启用消息延迟检查配置键（"Y" 或 "N"）。
     public static final String SETTING_CHECK_LATENCY = "CheckLatency";
 
     /**
@@ -106,16 +113,19 @@ public class Session implements Closeable {
      * correct SenderCompID and TargetCompID. Some systems will send you
      * different CompIDs by design, so you must set this to N.
      */
+    // 是否校验入站消息的 SenderCompID 与 TargetCompID 配置键（"Y" 或 "N"）。
     public static final String SETTING_CHECK_COMP_ID = "CheckCompID";
 
     /**
      * Session setting for maximum message latency (in seconds).
      */
+    // 最大允许消息延迟配置键（单位：秒）。
     public static final String SETTING_MAX_LATENCY = "MaxLatency";
 
     /**
      * Session setting for the test delay multiplier (as fraction of heartbeat interval).
      */
+    // 发送 TestRequest 的延迟乘数配置键（相对于心跳间隔的比例）。
     public static final String SETTING_TEST_REQUEST_DELAY_MULTIPLIER = "TestRequestDelayMultiplier";
 
     /**
@@ -399,39 +409,52 @@ public class Session implements Closeable {
      * Option so that the session does not remove PossDupFlag (43) and OrigSendingTime (122) information when sending.
      */
     public static final String SETTING_ALLOW_POS_DUP_MESSAGES = "AllowPosDup";
-
+    // 全局并发映射表，按 SessionID 注册并索引所有已创建的 Session 实例，供 lookupSession 等查询。
     private static final ConcurrentMap<SessionID, Session> sessions = new ConcurrentHashMap<>();
-
+    // 业务层 Application 回调接口引用，用于通知会话生命周期与收发应用/管理消息。
     private final Application application;
+    // 当前会话的唯一标识（包含 BeginString、SenderCompID、TargetCompID 及可选 SessionQualifier）。
     private final SessionID sessionID;
+    // 会话交易时段与重置规则调度器，用于判断当前时间是否仍属同一逻辑会话。
     private final SessionSchedule sessionSchedule;
+    // FIX 消息工厂，用于按协议版本与消息类型构造消息对象。
     private final MessageFactory messageFactory;
 
     // @GuardedBy(this)
+    // 会话运行时状态对象（由当前 Session 锁保护），封装序列号、心跳计时器、MessageStore、MessageQueue 等状态。
     private final SessionState state;
 
     /*
      * Controls whether it is possible to log on to this Session (if Acceptor)
      * or if Logon is sent out respectively (if Initiator).
      */
+    // 会话启用状态标志（多线程可见）：控制 Acceptor 是否允许登录或 Initiator 是否主动发出 Logon。
     private volatile boolean enabled;
-
+    // 保护 responder 读写的专用锁对象。
     private final Object responderLock = new Object(); // unique instance
     // @GuardedBy(responderLock)
+    // 底层连接响应器（由 responderLock 保护），负责实际向对端写出字节流及获取远端地址。
     private Responder responder;
 
     // The session time checks were causing performance problems
     // so we are checking only once per second.
+    // 上次执行会话时间检查的时间戳（毫秒），用于将时间检查节流为约每秒一次以减少开销。
     private long lastSessionTimeCheck = 0;
+    // 登录尝试次数计数器。
     private int logonAttempts = 0;
+    // 上次会话登录的时间戳。
     private long lastSessionLogon = 0;
-
+    // 数据字典提供者，按协议版本或 ApplVerID 提供字段与消息校验字典。
     private final DataDictionaryProvider dataDictionaryProvider;
+    // 消息校验配置对象。
     private final ValidationSettings validationSettings;
+    // 是否检查消息传输延迟的布尔开关。
     private final boolean checkLatency;
     private final int maxLatency;
     private int resendRequestChunkSize = 0;
+    // 登录时是否重置序列号标志。
     private final boolean resetOnLogon;
+    // 登出时是否重置序列号标志。
     private final boolean resetOnLogout;
     private final boolean resetOnDisconnect;
     private final boolean resetOnError;
@@ -439,6 +462,7 @@ public class Session implements Closeable {
     private final UtcTimestampPrecision timestampPrecision;
     private final boolean refreshOnLogon;
     private final boolean redundantResentRequestsAllowed;
+    // 是否要持久化消息
     private final boolean persistMessages;
     private final boolean checkCompID;
     private final boolean useClosedRangeForResend;
@@ -485,7 +509,8 @@ public class Session implements Closeable {
     private final List<StringField> logonTags;
 
     protected static final Logger LOG = LoggerFactory.getLogger(Session.class);
-
+    // 9 参数包级构造方法，为大量可选开关与调优参数提供默认配置后，
+    // 委派调用 40 参数构造方法完成会话初始化。
     Session(Application application, MessageStoreFactory messageStoreFactory, SessionID sessionID,
             DataDictionaryProvider dataDictionaryProvider, ValidationSettings validationSettings,
             SessionSchedule sessionSchedule,
@@ -522,7 +547,7 @@ public class Session implements Closeable {
             false, false, false, false, true, false, true, false, null, true, DEFAULT_RESEND_RANGE_CHUNK_SIZE, false,
             false, false, new ArrayList<StringField>(), DEFAULT_HEARTBEAT_TIMEOUT_MULTIPLIER, allowPossDup);
     }
-
+    // 主构造方法，保存各项配置参数
     Session(Application application, MessageStoreFactory messageStoreFactory, MessageQueueFactory messageQueueFactory,
             SessionID sessionID, DataDictionaryProvider dataDictionaryProvider, ValidationSettings validationSettings, SessionSchedule sessionSchedule,
             LogFactory logFactory, MessageFactory messageFactory, int heartbeatInterval,
@@ -700,11 +725,12 @@ public class Session implements Closeable {
             throw new SessionNotFound("missing sender or target company ID");
         }
     }
-
+    // 从 FIX 消息的标准消息头（Header）提取接收方公司标识（TargetCompID，Tag 56）
     private static String getTargetCompIDFromMessage(final Message message) throws FieldNotFound {
         return message.getHeader().getString(TargetCompID.FIELD);
     }
-
+    // 从出站 FIX 消息的标准消息头（Header）提取发送方公司标识（SenderCompID，Tag 49）。
+    // final Message message（参数 1）：待解析的 FIX 消息对象；使用 final 修饰表示方法体内不会将该参数引用重新指向其他 Message 实例。
     private static String getSenderCompIDFromMessage(final Message message) throws FieldNotFound {
         return message.getHeader().getString(SenderCompID.FIELD);
     }
@@ -759,12 +785,17 @@ public class Session implements Closeable {
      * @return true is send was successful, false otherwise
      * @throws SessionNotFound if session could not be located
      */
+    // Message message（参数 1）：待发送的 FIX 消息对象，将在发送前被绑定目标 sessionID，随后由目标 Session 补全协议头尾、分配序列号并处理发送。
+    // SessionID sessionID（参数 2）：目标 FIX 会话的唯一标识符（由协议版本、发送方 CompID、接收方 CompID 及可选限定符组成），用于从会话注册表中定位对应的 Session。
     public static boolean sendToTarget(Message message, SessionID sessionID) throws SessionNotFound {
+        // 从 Session 类维护的全局会话映射表（sessions）中检索与 sessionID 匹配的 Session 对象，并将结果赋值给 final 局部变量 session。
         final Session session = lookupSession(sessionID);
         if (session == null) {
             throw new SessionNotFound();
         }
+        // 为消息绑定 SessionID
         message.setSessionID(sessionID);
+        // 委派实例执行发送并返回结果
         return session.send(message);
     }
 
@@ -814,17 +845,28 @@ public class Session implements Closeable {
     private void setEnabled(boolean enabled) {
         this.enabled = enabled;
     }
-
+    // 在 sendRaw 发送消息时调用，负责更新会话的最近发送时间，并将当前 SessionID 对应的路由/协议头字段、默认发送序列号以及发送时间戳写入 FIX 消息头（Message.Header）。
+    // Message.Header header（参数 1）：待初始化的 FIX 消息头实例（即 message.getHeader()），方法会向其中写入协议版本、发送方/接收方标识、发送序列号及发送时间字段。
     private void initializeHeader(Message.Header header) {
+        // 记录会话最近发送时间
         state.setLastSentTime(SystemTime.currentTimeMillis());
+        // 写入 FIX 协议版本头字段：从 sessionID.getBeginString() 取出协议版本字符串（如 "FIX.4.2"、"FIX.4.4" 或 "FIXT.1.1"），写入消息头的 BeginString（Tag 8）。
         header.setString(BeginString.FIELD, sessionID.getBeginString());
+        // 写入发送方公司标识：从 sessionID.getSenderCompID() 取出本端 SenderCompID，写入消息头的 SenderCompID（Tag 49）。
         header.setString(SenderCompID.FIELD, sessionID.getSenderCompID());
+        // 按需写入发送方子标识
         optionallySetID(header, SenderSubID.FIELD, sessionID.getSenderSubID());
+        // 按需写入发送方位置标识
         optionallySetID(header, SenderLocationID.FIELD, sessionID.getSenderLocationID());
+        // 写入接收方公司标识
         header.setString(TargetCompID.FIELD, sessionID.getTargetCompID());
+        // 按需写入接收方子标识
         optionallySetID(header, TargetSubID.FIELD, sessionID.getTargetSubID());
+        // 按需写入接收方位置标识
         optionallySetID(header, TargetLocationID.FIELD, sessionID.getTargetLocationID());
+        // 写入默认发送消息序列号
         header.setInt(MsgSeqNum.FIELD, getExpectedSenderNum());
+        // 插入发送时间戳字段
         insertSendingTime(header);
     }
 
@@ -2653,9 +2695,13 @@ public class Session implements Closeable {
         setLogonTags(logon);
         state.setLogonSent(sendRaw(logon, 0));
     }
-
+    // Header header（参数 1）：消息头对象（quickfix.Message.Header），用于在需要持久化时从中提取本次消息实际的 MsgSeqNum（Tag 34）。
+    // String messageString（参数 2）：已序列化的完整 FIX 线协议字符串，作为消息体/报文内容存入存储层。
+    // int num（参数 3）：由 sendRaw 传入的序号控制参数。num == 0 表示使用会话分配的当前新序列号发送新消息；num > 0 表示显式指定历史序列号（如重传场景），此时跳过本方法的落盘与序列号递增。
     private void persist(Header header, String messageString, int num) throws IOException, FieldNotFound {
+      // 判断是否为新消息发送（num == 0）：仅当 num == 0 时执行后续存储与序列号递增。若 num > 0（如重传历史消息），说明该消息此前已按原序号持久化过且发送序列号不应再次递增，因此跳过整个 if 块。
       if (num == 0) {
+          // 检查会话是否启用消息持久化（PersistMessages 配置，默认开启）
           if (persistMessages) {
               final int msgSeqNum = header.getInt(MsgSeqNum.FIELD);
               state.set(msgSeqNum, messageString);
@@ -2671,22 +2717,29 @@ public class Session implements Closeable {
      * @param num is the seq num of the message to send, if 0, the next expected sender seqnum is used.
      * @return
      */
+    // 负责在锁定发送序列号（SenderMsgSeqNum）的前提下，完成 FIX 消息头初始化、序列号赋值/重置、业务回调（toAdmin / toApp）、消息持久化（persist）以及底层网络写出（send(messageString)）。
+    // 是 Session 真正把消息落盘并送出链路的底层执行器（例如新消息发送、重传消息发送等都会走到这里）。
+    // Message message（参数 1）：待发送的 FIX 消息对象，方法会在其消息头中填充标准头字段、MsgSeqNum 以及可选的 LastMsgSeqNumProcessed。
+    // int num（参数 2）：指定要使用的发送方消息序列号（MsgSeqNum，Tag 34）
     private boolean sendRaw(Message message, int num) {
         // sequence number must be locked until application
         // callback returns since it may be effectively rolled
         // back if the callback fails.
+        // 锁定发送方消息序列号：获取 SessionState 上的发送序列号锁。
+        // 注释说明必须持有该锁直到应用层回调返回，因为回调期间可能触发状态重置或回滚/调整序列号。
         state.lockSenderMsgSeqNum();
         try {
             boolean result = false;
             final Message.Header header = message.getHeader();
+            // 从消息头读取 MsgType（Tag 35）
             final String msgType = header.getString(MsgType.FIELD);
-
+            // 消息头初始化、指定序号覆盖与 LastMsgSeqNumProcessed
             initializeHeader(header);
-
+            // 显式覆盖序列号（当 num > 0）：若传入的 num 大于 0（例如重传场景指定历史序列号），将消息头的 MsgSeqNum（Tag 34）强制设为 num。
             if (num > 0) {
                 header.setInt(MsgSeqNum.FIELD, num);
             }
-
+            // 若会话启用了 enableLastMsgSeqNumProcessed，且消息头尚未设置 LastMsgSeqNumProcessed，则将其设为 getExpectedTargetNum() - 1（即目前已处理完的对端最后一条消息序号）。
             if (enableLastMsgSeqNumProcessed) {
                 if (!header.isSetField(LastMsgSeqNumProcessed.FIELD)) {
                     header.setInt(LastMsgSeqNumProcessed.FIELD, getExpectedTargetNum() - 1);
@@ -2694,17 +2747,20 @@ public class Session implements Closeable {
             }
 
             String messageString;
-
+            // 判断是否为管理层消息
             if (message.isAdmin()) {
                 try {
+                    // 通知业务层即将发送管理消息
                     application.toAdmin(message, sessionID);
                 } catch (final Throwable t) {
                     logApplicationException("toAdmin()", t);
                 }
-
+                // 处理 Logon（35=A）的序列号重置标志（ResetSeqNumFlag，Tag 141）：
                 if (MsgType.LOGON.equals(msgType)) {
+                    // 仅当 msgType 为 MsgType.LOGON 且当前尚未收到对端重置（!state.isResetReceived()）时执行。
                     if (!state.isResetReceived()) {
                         boolean resetSeqNumFlag = false;
+                        // 调用 resetState() 重置会话状态/存储，并将消息头的 MsgSeqNum 更新为重置后的 getExpectedSenderNum()（通常为 1）。
                         if (message.isSetField(ResetSeqNumFlag.FIELD)) {
                             resetSeqNumFlag = message.getBoolean(ResetSeqNumFlag.FIELD);
                         }
@@ -2715,16 +2771,20 @@ public class Session implements Closeable {
                         state.setResetSent(resetSeqNumFlag);
                     }
                 }
-
+                // 将 Message 序列化为 FIX 线协议字符串（此时 toAdmin 及 Logon 序号重置均已完成）。
                 messageString = message.toString();
+                // 按持久化规则与序号将消息写入存储。
                 persist(message.getHeader(), messageString, num);
                 if (MsgType.LOGON.equals(msgType) || MsgType.LOGOUT.equals(msgType)
                         || MsgType.RESEND_REQUEST.equals(msgType)
                         || MsgType.SEQUENCE_RESET.equals(msgType) || isLoggedOn()) {
+                    // 只要属于 LOGON、LOGOUT、RESEND_REQUEST、SEQUENCE_RESET 之一，或当前已 isLoggedOn()，就调用 send(messageString) 写出并将返回值赋给 result。
                     result = send(messageString);
                 }
             } else {
+                // 应用层消息分支（else）与返回结果
                 try {
+                    // 允许业务层在发送前修改或否决应用消息。
                     application.toApp(message, sessionID);
                 } catch (final DoNotSend e) {
                     return false;
@@ -2734,6 +2794,7 @@ public class Session implements Closeable {
                 messageString = message.toString();
                 persist(message.getHeader(), messageString, num);
                 if (isLoggedOn()) {
+                    // 调用 send(messageString) 写出并更新 result
                     result = send(messageString);
                 }
             }
@@ -2811,17 +2872,20 @@ public class Session implements Closeable {
         message.getHeader().removeField(OrigSendingTime.FIELD);
         return sendRaw(message, 0);
     }
-
+    // 核心职责是记录出站消息日志、线程安全地获取当前绑定的 Responder，并在连接响应器可用时将已序列化的 FIX 消息字符串实际写入底层传输通道。
     private boolean send(String messageString) {
+        // 通过当前会话关联的 Log 组件记录这条即将发出的原始 FIX 消息（例如写入事件/消息日志文件）。即使后续因无 Responder 而未发出，也会先留下出站轨迹。
         getLog().onOutgoing(messageString);
         Responder responder;
         synchronized (responderLock) {
             responder = this.responder;
         }
+        // 检查当前会话是否尚未绑定 Responder 或已断开解绑。
         if (responder == null) {
             getLog().onEvent("No responder, not sending message: " + messageString);
             return false;
         }
+        // 委托 Responder 写出消息并返回结果
         return responder.send(messageString);
     }
 

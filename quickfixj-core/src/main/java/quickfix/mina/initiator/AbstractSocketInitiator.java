@@ -65,11 +65,19 @@ import java.util.concurrent.atomic.AtomicInteger;
 /**
  * Abstract base class for socket initiators.
  */
+// 基于 Apache MINA 的Socket 客户端连接器抽象基类，同时继承自 SessionConnector 并实现 Initiator 接口。
+// 会话与连接发起器（IoSessionInitiator）的装配：遍历 SessionSettings，筛选出连接类型为 "initiator" 且非动态预留（DynamicSession 不为 true）的会话并实例化 Session，随后为每个会话解析目标地址、重连策略、本地绑定地址、SSL 与代理配置，构建对应的 IoSessionInitiator。
+// 动态会话运行时创建：提供 createDynamicSession(SessionID)，支持在连接器运行期间按需动态实例化 Session、注册到父类并创建、启动对应的 IoSessionInitiator
+// 多地址与重连调度支持：支持配置多组连接地址（如 SocketConnectHost / SocketConnectPort 后跟 1、2 等索引后缀）及多段重连间隔（ReconnectInterval），并可配置独立重连线程池（scheduledReconnectExecutor）。
+//
 public abstract class AbstractSocketInitiator extends SessionConnector implements Initiator {
 
     protected final Logger log = LoggerFactory.getLogger(getClass());
+    // 线程安全的集合，保存当前已创建并纳入管理的底层 IoSessionInitiator 实例。
     private final Set<IoSessionInitiator> initiators = ConcurrentHashMap.newKeySet();
+    // 专用于重连调度的定时线程池
     private final ScheduledExecutorService scheduledReconnectExecutor;
+    // SSL 上下文提供器（默认使用 SSLContextFactory::getInstance），在启用 SSL 时为 IoSessionInitiator 提供 SSLContext 构建能力，构造时通过 Objects.requireNonNull 校验非空。
     private final SSLContextProvider sslContextProvider;
     public static final String QFJ_RECONNECT_THREAD_PREFIX = "QFJ Reconnect Thread-";
 
@@ -104,13 +112,16 @@ public abstract class AbstractSocketInitiator extends SessionConnector implement
             throws ConfigError {
         this(settings, sessionFactory, numReconnectThreads, SSLContextFactory::getInstance);
     }
-
+    // 主构造方法
     protected AbstractSocketInitiator(SessionSettings settings, SessionFactory sessionFactory, int numReconnectThreads,
                                       SSLContextProvider sslContextProvider) throws ConfigError {
+        // 调用 super(settings, sessionFactory)，校验并赋值 sslContextProvider；
         super(settings, sessionFactory);
         this.sslContextProvider = Objects.requireNonNull(sslContextProvider, "sslContextProvider");
+        // 配置 MINA 缓冲分配器为 SimpleBufferAllocator 且禁用直接缓冲区（IoBuffer.setUseDirectBuffer(false)）
         IoBuffer.setAllocator(new SimpleBufferAllocator());
         IoBuffer.setUseDirectBuffer(false);
+        // 创建指定大小的定时线程池并设置 maximumPoolSize
         if (numReconnectThreads > 0) {
             scheduledReconnectExecutor = Executors.newScheduledThreadPool(numReconnectThreads, new QFScheduledReconnectThreadFactory());
             ((ThreadPoolExecutor) scheduledReconnectExecutor).setMaximumPoolSize(numReconnectThreads);
@@ -118,38 +129,43 @@ public abstract class AbstractSocketInitiator extends SessionConnector implement
             scheduledReconnectExecutor = null;
         }
     }
-
+    // 初始化阶段的核心编排方法
     protected void createSessionInitiators()
             throws ConfigError {
         try {
             boolean continueInitOnError = isContinueInitOnError();
+            // 创建静态会话
             createSessions(continueInitOnError);
             for (final Session session : getSessionMap().values()) {
+                // 为每个会话调用 createInitiator(session, continueInitOnError)
                 createInitiator(session, continueInitOnError);
             }
         } catch (final FieldConvertError e) {
             throw new ConfigError(e);
         }
     }
+    // 方法负责为单个已创建的 Session 解析全部网络传输、重连策略、SSL 加密以及代理服务器配置，实例化底层 MINA 连接发起器 IoSessionInitiator，并将其加入当前连接器的 initiators 集合中。
 
     private void createInitiator(final Session session, final boolean continueInitOnError) throws ConfigError, FieldConvertError {
 
         SessionSettings settings = getSettings();
         final SessionID sessionID = session.getSessionID();
+        // 读取并解析 ReconnectInterval 配置项（单位为秒），得到重连间隔数组（未配置时默认 [30]）。
         final int[] reconnectingIntervals = getReconnectIntervalInSeconds(sessionID);
-
+        // 解析该会话配置的所有目标连接地址
         final SocketAddress[] socketAddresses = getSocketAddresses(sessionID);
         if (socketAddresses.length == 0) {
             throw new ConfigError("Must specify at least one socket address");
         }
 
         // 1 minute by default, matches MINA
+        // 连接超时、本地绑定地址与网络选项
         int connectTimeout = getSettings().getIntOrDefault(sessionID, Initiator.SETTING_SOCKET_CONNECT_TIMEOUT, 60);
 
         SocketAddress localAddress = getLocalAddress(settings, session);
         final NetworkingOptions networkingOptions = new NetworkingOptions(getSettings()
                 .getSessionProperties(sessionID, true));
-
+        // 初始化 SSL 开关变量 sslEnabled（默认 false）和 SSL 配置对象 sslConfig（默认 null）。
         boolean sslEnabled = false;
         SSLConfig sslConfig = null;
         if (getSettings().isSetting(sessionID, SSLSupport.SETTING_USE_SSL)
@@ -161,7 +177,7 @@ public abstract class AbstractSocketInitiator extends SessionConnector implement
         // Defaults to true for backwards compatibility
         HostResolutionStrategy hostResolutionStrategy = HostResolutionStrategy.fromReverseDnsEnabled(
                 getSettings().getBoolOrDefault(sessionID, SSLSupport.SETTING_REVERSE_DNS_ENABLED, true));
-
+        // 代理服务器参数初始化与读取
         String proxyUser = null;
         String proxyPassword = null;
         String proxyHost = null;
@@ -196,7 +212,7 @@ public abstract class AbstractSocketInitiator extends SessionConnector implement
             proxyHost = settings.getString(sessionID, Initiator.SETTING_PROXY_HOST);
             proxyPort = (int) settings.getLong(sessionID, Initiator.SETTING_PROXY_PORT);
         }
-
+        // 实例化 IoSessionInitiator 并注册
         ScheduledExecutorService scheduledExecutorService = (scheduledReconnectExecutor != null ? scheduledReconnectExecutor : getScheduledExecutorService());
         try {
             final IoSessionInitiator ioSessionInitiator = new IoSessionInitiator(session,
@@ -235,15 +251,21 @@ public abstract class AbstractSocketInitiator extends SessionConnector implement
         }
         return localAddress;
     }
-
+    // 负责在初始化阶段扫描配置文件，批量创建所有静态（非动态）的客户端（initiator）FIX 会话，并将它们注册到父类的会话管理表中。
+    // boolean continueInitOnError（参数）：初始化遇错是否继续的容错开关（源自配置项 ContinueInitOnError，默认 false）。
     private void createSessions(boolean continueInitOnError) throws ConfigError, FieldConvertError {
+        // 获取当前连接的全局 SessionSettings 配置对象
         final SessionSettings settings = getSettings();
         final Map<SessionID, Session> initiatorSessions = new HashMap<>();
+        // 通过 settings.sectionIterator() 获取配置文件中所有 [SESSION] 区块对应的 SessionID 迭代器，开始逐个遍历配置的所有会话。
         for (final Iterator<SessionID> i = settings.sectionIterator(); i.hasNext(); ) {
             final SessionID sessionID = i.next();
+            // 检查当前 sessionID 是否属于客户端（initiator）会话
             if (isInitiatorSession(sessionID)) {
                 try {
+                    // 检查当前会话是否为静态会话
                     if (!settings.isSetting(sessionID, SETTING_DYNAMIC_SESSION) || !settings.getBool(sessionID, SETTING_DYNAMIC_SESSION)) {
+                        // 根据配置实例化对应的 quickfix.Session 对象（初始化消息存储、日志工厂、数据字典及会话状态机）
                         final Session quickfixSession = createSession(sessionID);
                         initiatorSessions.put(sessionID, quickfixSession);
                     }

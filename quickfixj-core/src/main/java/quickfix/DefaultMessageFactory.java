@@ -40,6 +40,9 @@ import static quickfix.FixVersions.FIXLATEST;
 /**
  * The default factory for creating FIX message instances.
  */
+// MessageFactory 接口的默认聚合与路由实现类
+// 运行时动态发现与注册版本工厂：在不直接硬编码依赖各协议版本消息模块的前提下，通过反射和类加载器（先当前类加载器，失败则回退 Thread.currentThread().getContextClassLoader()，适配 OSGi 等复杂容器环境）自动探测并加载 FIX.4.0 到 FIX.5.0 SP2、FIXT.1.1 以及 FIX Latest 等版本对应的 quickfix.<version>.MessageFactory 实例。
+//
 public class DefaultMessageFactory implements MessageFactory {
     private final Map<String, MessageFactory> messageFactories = new ConcurrentHashMap<>();
 

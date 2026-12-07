@@ -59,25 +59,43 @@ import org.apache.mina.core.service.IoService;
  * An abstract base class for acceptors and initiators. Provides support for common functionality and also serves as an
  * abstraction where the code doesn't need to make the acceptor/initiator distinction.
  */
+// 现了 Connector 接口，并基于 Apache MINA 网络框架为 Acceptor（服务端）和 Initiator（客户端）提供公共支撑能力。
+// 核心职责包括：
+// 统一管理 FIX 会话集合：维护 SessionID -> Session 的并发映射（ConcurrentHashMap），支持批量设置、动态增删会话、查询会话列表及登录状态，并在会话集合变化时触发 JavaBeans 属性变更通知（PropertyChangeSupport）。
+// 会话周期与登出控制：提供批量登出（logoutAllSessions）、等待登出超时断开（waitForLogout）以及优雅/强制关闭底层 MINA IoSession 与释放 IoService（closeManagedSessionsAndDispose）的能力。
+// 每秒会话定时器（SessionTimer）：通过单线程守护定时调度器（SCHEDULED_EXECUTOR），每隔 1000ms 调用各 Session.next() 驱动心跳、重连、超时检测等周期性逻辑，并支持通过外部 ExecutorFactory 接管执行线程（如 JEE/容器托管线程场景）。
+//
 public abstract class SessionConnector implements Connector {
+    // 默认队列容量常量（值为 10000），供子类或相关队列机制作为默认容量参考。
     protected static final int DEFAULT_QUEUE_CAPACITY = 10000;
+    // 当会话集合通过 setSessions、addDynamicSession 或 removeDynamicSession 发生变化时，作为 PropertyChangeSupport.firePropertyChange(...) 的属性名传入。
     public static final String SESSIONS_PROPERTY = "sessions";
+    // 用于在 MINA 的 IoSession 属性或上下文中关联/标识对应的 QuickFIX Session。
     public static final String QF_SESSION = "QF_SESSION";
+    // 复位/重建 I/O 连接器的标识常量（"QFJ_RESET_IO_CONNECTOR"）
+    // 用于在会话或连接层需要重置底层 I/O 连接器时传递控制信号/属性键。
     public static final String QFJ_RESET_IO_CONNECTOR = "QFJ_RESET_IO_CONNECTOR";
 
     protected final Logger log = LoggerFactory.getLogger(getClass());
 
     protected final PropertyChangeSupport propertyChangeSupport = new PropertyChangeSupport(this);
-
+    // 线程安全的会话注册表，键为 SessionID，值为对应的 Session 实例，记录当前连接器管理的所有会话。
     private final Map<SessionID, Session> sessions = new ConcurrentHashMap<>();
+    // 保存传入的 FIX 会话配置对象（SessionSettings），供创建会话、读取数值配置及判断初始化容错策略使用。
     private final SessionSettings settings;
+    // 负责根据 SessionID 和 SessionSettings 实例化 Session 对象。
     private final SessionFactory sessionFactory;
+    // 类级别的静态单线程定时调度器，使用守护线程工厂 QFTimerThreadFactory 创建线程，用于周期性执行会话定时器任务。
     private static final ScheduledExecutorService SCHEDULED_EXECUTOR = Executors
             .newSingleThreadScheduledExecutor(new QFTimerThreadFactory());
+    // 当前启动的会话定时任务的异步句柄（ScheduledFuture），用于检查定时器是否正在运行以及在停止时取消调度。
     private ScheduledFuture<?> sessionTimerFuture;
+    // 可选的 MINA IoFilterChainBuilder，允许外部或子类定制 MINA 的 IoFilterChain（如添加 SSL、日志或自定义编解码过滤器）。
     private IoFilterChainBuilder ioFilterChainBuilder;
-
+    // 长生命周期任务执行器
+    // 用于承载长周期异步任务（如容器/WorkManager 托管线程）
     protected Executor longLivedExecutor;
+    // 短生命周期任务执行器
     protected Executor shortLivedExecutor;
 
     public SessionConnector(SessionSettings settings, SessionFactory sessionFactory) throws ConfigError {
@@ -102,6 +120,7 @@ public abstract class SessionConnector implements Connector {
      *
      * @param executorFactory See {@link ExecutorFactory} for detailed requirements.
      */
+    // 注入外部 ExecutorFactory，获取 longLivedExecutor 与 shortLivedExecutor 以覆盖默认线程行为
     public void setExecutorFactory(ExecutorFactory executorFactory) {
         if (longLivedExecutor != null || shortLivedExecutor != null) {
             throw new IllegalStateException("Optional ExecutorFactory has already been set.  It cannot be changed once set.");
@@ -117,7 +136,8 @@ public abstract class SessionConnector implements Connector {
     public void removePropertyChangeListener(PropertyChangeListener listener) {
         propertyChangeSupport.removePropertyChangeListener(listener);
     }
-
+    // 清空当前会话映射，再将传入 sessions 全部放入 this.sessions，
+    // 最后触发 SESSIONS_PROPERTY（"sessions"）的属性变更事件。
     protected void setSessions(Map<SessionID, Session> sessions) {
         clearConnectorSessions();
         this.sessions.putAll(sessions);
@@ -129,6 +149,7 @@ public abstract class SessionConnector implements Connector {
      * Please make sure that these Sessions were unregistered before via
      * Session.unregisterSessions().
      */
+    // 清空 this.sessions 映射中的所有条目
     protected void clearConnectorSessions() {
         this.sessions.clear();
     }
@@ -139,6 +160,7 @@ public abstract class SessionConnector implements Connector {
      * @return list of quickfix.Session objects
      * @see quickfix.Session
      */
+    // 返回当前连接器管理的所有 Session 对象的新 ArrayList 副本
     public List<Session> getManagedSessions() {
         return new ArrayList<>(sessions.values());
     }
@@ -148,6 +170,7 @@ public abstract class SessionConnector implements Connector {
      *
      * @return a map of sessions keys by session ID
      */
+    // 返回 this.sessions 的不可修改视图
     protected Map<SessionID, Session> getSessionMap() {
         return Collections.unmodifiableMap(sessions);
     }
@@ -159,16 +182,17 @@ public abstract class SessionConnector implements Connector {
      *
      * @return list of session identifiers
      */
+    // 实现 Connector 接口的方法，返回当前连接器管理的所有会话标识符（SessionID）组成的 ArrayList。
     public ArrayList<SessionID> getSessions() {
         return new ArrayList<>(sessions.keySet());
     }
-
+    // 动态添加一个 Session 到 sessions 映射，记录调试日志，并触发 SESSIONS_PROPERTY 属性变更事件
     public void addDynamicSession(Session inSession) {
         sessions.put(inSession.getSessionID(), inSession);
         log.debug("adding session for {}", inSession.getSessionID());
         propertyChangeSupport.firePropertyChange(SESSIONS_PROPERTY, null, sessions);
     }
-
+    // 根据 SessionID 从 sessions 映射中移除动态会话，记录调试日志，并触发 SESSIONS_PROPERTY 属性变更事件。
     public void removeDynamicSession(SessionID inSessionID) {
         sessions.remove(inSessionID);
         log.debug("removing session for {}", inSessionID);
@@ -178,7 +202,7 @@ public abstract class SessionConnector implements Connector {
     public SessionSettings getSettings() {
         return settings;
     }
-
+    // 委托 sessionFactory.create(sessionID, settings) 创建指定 SessionID 对应的 Session 实例，配置异常时抛出 ConfigError。
     protected Session createSession(SessionID sessionID) throws ConfigError {
         return sessionFactory.create(sessionID, settings);
     }

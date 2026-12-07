@@ -37,18 +37,30 @@ import quickfix.field.TargetSubID;
  * that it's possible to have multiple sessions to the same counterparty
  * but using different FIX versions (and/or session qualifiers).
  */
+// QuickFIX/J 中用于唯一标识一个 FIX 会话（Session） 的不可变值对象类（实现了 java.io.Serializable）
+// 在 FIX 协议通信中，一条会话由以下维度共同唯一确定：
+// FIX 协议起始版本标识（BeginString，如 FIX.4.2、FIX.4.4、FIXT.1.1）
+// 发送方与目标方身份标识（SenderCompID、TargetCompID，以及可选的子标识 SubID 和位置标识 LocationID）
+// 会话限定符（SessionQualifier，用于在相同协议版本和收发方 ID 下区分多个发起方会话，注意仅适用于发起方会话 Initiator，不适用于接收方会话 Acceptor）
 public class SessionID implements Serializable {
+    // 预编译的正则表达式，用于解析标准格式的会话标识字符串，提取协议版本、发送方（主 ID、子 ID、位置 ID）、目标方（主 ID、子 ID、位置 ID）以及可选的会话限定符。
     private static final Pattern PATTERN = Pattern.compile("(.*?):(.*?)(?:/(.*?)|)(?:/(.*?)|)->(.*?)(?:/(.*?)|)(?:/(.*?)|)(?::(.*)|)");
+    // 表示未设置字段的统一空字符串常量。类内部将 null 值规范化为 NOT_SET，避免空指针并保持字符串拼接与比较的一致性。
     public static final String NOT_SET = "";
-
+    // 缓存生成的规范化会话 ID 完整字符串
     private final String id;
+    // 存储 FIX 协议起始版本字符串（对应 FIX 标签 BeginString，如 FIX.4.2、FIX.4.4、FIXT.1.1）。
     private final String beginString;
+    // 存储本端/发送方公司标识（对应 FIX 标签 SenderCompID）。
     private final String senderCompID;
+    // 存储本端/发送方子标识（对应 FIX 标签 SenderSubID），未设置时为 NOT_SET。
     private final String senderSubID;
+    // 存储本端/发送方位置标识（对应 FIX 标签 SenderLocationID），未设置时为 NOT_SET。
     private final String senderLocationID;
     private final String targetCompID;
     private final String targetSubID;
     private final String targetLocationID;
+    // 存储会话限定符（SessionQualifier），用于在目标方等标识相同的情况下区分不同会话（仅限发起方会话）。
     private final String sessionQualifier;
 
     public SessionID(String beginString, String senderCompID, String senderSubID,

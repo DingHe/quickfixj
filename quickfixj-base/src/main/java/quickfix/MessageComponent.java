@@ -3,10 +3,13 @@ package quickfix;
 /**
  * Represents a FIX message component.
  */
+// QuickFIX/J 中用于表示 FIX 协议消息组件（Component，如 Instrument、Parties、SpreadOrBenchmarkCurveData 等可复用字段/组集合） 的抽象基类，继承自 FieldMap。
+// 在 FIX XML 数据字典与代码生成的组件体系中，组件是一组逻辑上内聚、可被多条消息或组复用的字段与重复组集合。MessageComponent 自身继承 FieldMap 来存储组件内的字段与重复组，
+// 并通过声明抽象方法 getFields() 与 getGroupFields() 约定子类须暴露组件定义的字段标签数组与重复组标签数组
 public abstract class MessageComponent extends FieldMap {
-
+    // 返回该组件在数据字典中定义的所有普通/基础字段标签编号组成的 int[] 数组
     protected abstract int[] getFields();
-
+    // 返回该组件中包含的所有重复组（Repeating Group）计数字段标签编号组成的 int[] 数组，
     protected abstract int[] getGroupFields();
 
     protected MessageComponent() {

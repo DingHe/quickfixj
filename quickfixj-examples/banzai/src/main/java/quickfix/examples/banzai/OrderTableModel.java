@@ -22,17 +22,29 @@ package quickfix.examples.banzai;
 import javax.swing.table.AbstractTableModel;
 import java.util.HashMap;
 
+// 订单表格数据模型类
+// 核心职责是将业务层的 Order（委托/订单）对象集合适配并暴露给 Swing 订单表格（JTable）显示，同时维护订单与表格行号、订单 ID 之间的双向/多重索引映射，
+// 以便在 FIX 协议执行回报（Execution Report）、订单替换/改单（Cancel/Replace）或界面交互时快速定位和刷新对应行的数据。
 public class OrderTableModel extends AbstractTableModel {
-
+    // 第 0 列索引，对应交易标的符号（如股票代码 AAPL）。
     private final static int SYMBOL = 0;
+    // 第 1 列索引，对应订单总数量。
     private final static int QUANTITY = 1;
+    // 第 2 列索引，对应尚未成交的未结数量。
     private final static int OPEN = 2;
+    // 第 3 列索引，对应已成交数量。
     private final static int EXECUTED = 3;
+    // 第 4 列索引，对应买卖方向（如买入 Buy、卖出 Sell）。
     private final static int SIDE = 4;
+    // 第 5 列索引，对应订单类型（如市价单 Market、限价单 Limit、止损单 Stop）。
     private final static int TYPE = 5;
+    // 第 6 列索引，对应限价单价格。
     private final static int LIMITPRICE = 6;
+    // 第 7 列索引，对应止损单触发价格。
     private final static int STOPPRICE = 7;
+    // 第 8 列索引，对应成交均价。
     private final static int AVGPX = 8;
+    // 第 9 列索引，对应 FIX 会话的目标方标识（TargetCompID）。
     private final static int TARGET = 9;
 
     private final HashMap<Integer, Order> rowToOrder;

@@ -31,13 +31,14 @@
 	</dependencies>
 
 	<build>
+		<!--主资源 <resources> 为空，但 <testResources> 显式引入了 5 个目录，供单元测试直接加载字典与测试数据：-->
 		<resources>
 		</resources>
-
 		<testResources>
 			<testResource>
 				<directory>${project.basedir}/src/test/resources</directory>
 			</testResource>
+			<!--兄弟消息模块的字典资源目录-->
 			<testResource>
 				<directory>../quickfixj-messages/quickfixj-messages-fixt11/src/main/resources</directory>
 			</testResource>
@@ -53,6 +54,8 @@
 		</testResources>
 
 		<plugins>
+			<!-- 配置声明的是 Maven 的标准编译插件 maven-compiler-plugin，
+			用于在 quickfixj-base 模块的 compile / testCompile 阶段过滤掉 quickfix/fixlatest/** 路径下的源码参与编译。-->
 			<plugin>
 				<groupId>org.apache.maven.plugins</groupId>
 				<artifactId>maven-compiler-plugin</artifactId>
@@ -62,29 +65,40 @@
 					</excludes>
 				</configuration>
 			</plugin>
+			<!-- 声明的是 MojoHaus 的 xml-maven-plugin，用于在 quickfixj-base 的 generate-sources 生命周期阶段执行两步链式 XSLT 转换，
+			对 FIX Orchestra XML 进行裁剪与补充，为随后的 quickfixj-from-fix-orchestra-code-generator-maven-plugin 准备精简后的输入文件。-->
 			<plugin>
+				<!--用于在 Maven 构建中执行 XML 校验、转换（XSLT）或 XPath 抽取等任务的插件。-->
 				<groupId>org.codehaus.mojo</groupId>
 				<artifactId>xml-maven-plugin</artifactId>
 				<executions>
 					<execution>
 						<id>extractRequiredFields</id>
+						<!--<phase>generate-sources</phase>：两个执行单元（<execution>）都绑定在 generate-sources 阶段，
+						确保在 Java 源码编译（compile）前完成 Orchestra 规范文件的转换与代码生成。-->
 						<phase>generate-sources</phase>
+						<!-- 调用插件的 XSLT 转换目标，按 <transformationSets> 中的规则将输入 XML 转换为输出 XML。-->
 						<goals>
 							<goal>transform</goal>
 						</goals>
 						<configuration>
 						<transformationSets>
+							<!-- 从上游 quickfixj-orchestration 模块生成的 Orchestra 规范文件中，初步筛选/抽取 quickfixj-base 所需的字段定义。-->
 							<transformationSet>
+								<!-- 源 XML 所在目录，依赖兄弟模块 quickfixj-orchestration 先生成好 Orchestra 文件。 -->
 								<dir>${project.basedir}/../quickfixj-orchestration/target/generated-resources</dir>
 								<outputDir>${project.build.directory}/generated-resources/extracted</outputDir>
+								<!-- 仅处理属性 ${orchestra.file} 指定的 Orchestra 文件名。-->
 								<includes>
 									<include>${orchestra.file}</include>
 								</includes>
+								<!-- 指定执行抽取/过滤逻辑的 XSLT 样式表。-->
 								<stylesheet>${project.basedir}/src/main/xsl/extractRequiredFields.xsl</stylesheet>
 								</transformationSet>
 							</transformationSets>
 						</configuration>
 					</execution>
+					<!-- 承接第一步输出的中间文件，通过第二道 XSLT 规则补齐或调整所需字段条目，产出最终供代码生成器消费的 Orchestra XML。-->
 					<execution>
 						<id>addRequiredFields</id>
 						<phase>generate-sources</phase>
@@ -108,11 +122,14 @@
 			</plugin>
 			<plugin>
 				<!-- Generate FIX Latest -->
+				<!-- 声明的是 QuickFIX/J 自研的 Orchestra 代码生成插件-->
+				<!-- QuickFIX/J 项目下负责根据 FIX Orchestra 元数据生成代码（如字段类、消息/组件/组类等）的 Maven 插件-->
 				<groupId>org.quickfixj.orchestra</groupId>
 				<artifactId>quickfixj-from-fix-orchestra-code-generator-maven-plugin</artifactId>
 				<executions>
 					<execution>
 						<phase>generate-sources</phase>
+						<!-- 触发插件的 codeGeneration 目标执行代码生成逻辑。 -->
 						<goals>
 							<goal>codeGeneration</goal>
 						</goals>
@@ -120,10 +137,13 @@
 					</execution>
 				</executions>
 				<configuration>
+					<!--指定输入的 FIX Orchestra XML 文件路径。这里读取的是上一步 addRequiredFields 转换后输出的精简/补齐后的 ${orchestra.file}，
+					而不是未经裁剪的全量 Orchestra 文件，从而控制 quickfixj-base 仅生成其基础类所需的字段代码。-->
 					<orchestration>${project.build.directory}/generated-resources/${orchestra.file}</orchestration>
 					<outputDirectory>${project.build.directory}/generated-sources</outputDirectory>
 				</configuration>
-			</plugin>			
+			</plugin>
+			<!-- MojoHaus 的 build-helper-maven-plugin，用于在 generate-sources 阶段把代码生成插件产出的目录注册为 Maven 的附加编译源码目录。-->
 			<plugin>
 				<groupId>org.codehaus.mojo</groupId>
 				<artifactId>build-helper-maven-plugin</artifactId>
@@ -141,6 +161,7 @@
 					</execution>
 				</executions>
 			</plugin>
+			<!-- Apache Maven 官方的打包插件 maven-jar-plugin，用于在 quickfixj-base 模块的 package 阶段精确筛选并控制哪些编译产物（.class 及相关资源文件）被打包进最终的 quickfixj-base JAR 包中。-->
 			<plugin>
 				<groupId>org.apache.maven.plugins</groupId>
 				<artifactId>maven-jar-plugin</artifactId>
@@ -157,6 +178,7 @@
 					</excludes>
 				</configuration>
 			</plugin>
+			<!-- Apache Maven 官方的源码打包插件 maven-source-plugin，用于在 quickfixj-base 模块构建时筛选并打包源代码工件（-sources.jar），供 IDE 跳转源码、调试以及 Maven 仓库分发使用。-->
 			<plugin>
 				<groupId>org.apache.maven.plugins</groupId>
 				<artifactId>maven-source-plugin</artifactId>

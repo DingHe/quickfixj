@@ -38,6 +38,55 @@
     <field name="CheckSum" required="Y"/>
   </trailer>
   <messages>
+
+
+    <message name="PortfolioQuery"
+             msgtype="U100"
+             msgcat="app">
+
+      <field name="PortfolioReqID" required="Y"/>
+
+      <field name="FundCode" required="Y"/>
+
+      <field name="AssetUnit" required="N"/>
+
+      <field name="PortfolioCode" required="N"/>
+
+      <field name="QueryType" required="Y"/>
+
+      <field name="StartDate" required="N"/>
+
+      <field name="EndDate" required="N"/>
+
+    </message>
+
+
+    <message name="PortfolioQueryResult"
+             msgtype="U101"
+             msgcat="app">
+
+      <field name="PortfolioReqID" required="Y"/>
+
+      <field name="ResultStatus" required="Y"/>
+
+      <field name="FundCode" required="Y"/>
+
+      <field name="AssetUnit" required="N"/>
+
+      <field name="PortfolioCode" required="N"/>
+
+      <field name="PortfolioName" required="N"/>
+
+      <field name="Currency" required="N"/>
+
+      <field name="TotalAssetValue" required="N"/>
+
+      <field name="AsOfDate" required="N"/>
+
+      <field name="ResultText" required="N"/>
+
+    </message>
+
     <message name="Heartbeat" msgtype="0" msgcat="admin">
       <field name="TestReqID" required="N"/>
     </message>
@@ -6822,5 +6871,65 @@
     <field number="954" name="Nested3PartySubIDType" type="INT"/>
     <field number="955" name="LegContractSettlMonth" type="MONTHYEAR"/>
     <field number="956" name="LegInterestAccrualDate" type="LOCALMKTDATE"/>
+
+   <!-- <field number="5000" name="FundCode" type="STRING"/> -->
+
+    <!-- Portfolio Query Fields -->
+
+    <field number="5000"
+           name="PortfolioReqID"
+           type="STRING"/>
+
+    <field number="5001"
+           name="FundCode"
+           type="STRING"/>
+
+    <field number="5002"
+           name="AssetUnit"
+           type="STRING"/>
+
+    <field number="5003"
+           name="PortfolioCode"
+           type="STRING"/>
+
+    <field number="5004"
+           name="QueryType"
+           type="CHAR">
+      <value enum="1" description="BASIC_INFO"/>
+      <value enum="2" description="POSITION"/>
+      <value enum="3" description="NAV"/>
+    </field>
+
+    <field number="5005"
+           name="QueryStartDate"
+           type="LOCALMKTDATE"/>
+
+    <field number="5006"
+           name="QueryEndDate"
+           type="LOCALMKTDATE"/>
+
+    <field number="5007"
+           name="ResultStatus"
+           type="CHAR">
+      <value enum="0" description="SUCCESS"/>
+      <value enum="1" description="FAILED"/>
+    </field>
+
+    <field number="5008"
+           name="PortfolioName"
+           type="STRING"/>
+
+
+    <field number="5010"
+           name="TotalAssetValue"
+           type="AMT"/>
+
+    <field number="5011"
+           name="AsOfDate"
+           type="LOCALMKTDATE"/>
+
+    <field number="5012"
+           name="ResultText"
+           type="STRING"/>
   </fields>
 </fix>

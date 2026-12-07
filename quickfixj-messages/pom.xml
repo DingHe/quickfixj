@@ -47,6 +47,6 @@
 		<module>quickfixj-messages-fix42</module>
 		<module>quickfixj-messages-fix41</module>
 		<module>quickfixj-messages-fix40</module>
-	</modules>
+  </modules>
 
 </project>

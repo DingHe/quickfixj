@@ -32,45 +32,72 @@ import java.util.concurrent.locks.ReentrantLock;
  * Used by the session communications code. Not intended to be used by applications. All dynamic data is protected by
  * the session's intrinsic lock. The log and message store implementation must be thread safe.
  */
+// QuickFIX/J 内部使用的 final 状态载体类（供 Session 及相关会话通信组件调用，不建议上层业务应用直接调用）。
+// 它把一条 FIX 会话在运行期所需的动态状态、锁原语以及底层存储/队列/日志组件聚合在一起
+// 会话握手与登出状态跟踪：记录是否为发起方（initiator）、登录/登出消息的发送与接收状态（logonSent、logonReceived、logoutSent、logoutReceived）、登录/登出超时阈值与登出原因（logoutReason）。
+// 心跳、测试请求与超时判定：维护心跳间隔（秒与毫秒换算）、最近发包与收包时间、TestRequest 计数器、延迟与超时乘数，并提供 isHeartBeatNeeded()、isTestRequestNeeded()、isTimedOut()、isLogonTimedOut()、isLogoutTimedOut() 等状态判断。
+// 序列号并发控制与持久化委托：提供独立的发送序列号锁（senderMsgSeqNumLock）与接收序列号锁（targetMsgSeqNumLock），并将消息读写、序号自增/重置及创建时间查询委托给线程安全的 MessageStore；同时管理 MessageQueue 与空日志兜底实现 NullLog。
+// 重传范围（ResendRange）与重置状态管理：记录重传起止序号及分块重传当前终点（currentEndSeqNo），跟踪序列号重置收发标志（resetSent、resetReceived、resetStatePending），以及 FIX 4.4+ Logon 中 NextExpectedMsgSeqNum（Tag 789）的隐式重传状态。
+
 public final class SessionState {
+    // 保护动态状态字段的同步锁对象（通常由外部传入 Session 实例自身作为锁对象）。
     private final Object lock;
+    // 会话日志记录器；若构造时传入 null，则自动回退为内部 NullLog 实例。
     private final Log log;
 
     // MessageStore implementation must be thread safe
+    // 消息存储接口实例（要求线程安全），负责消息持久化、按序号查询以及发送/接收序列号读写与重置。
     private final MessageStore messageStore;
 
     // MessageQueue implementation must be thread safe
+    // 消息队列接口实例（要求线程安全），用于暂存/调度会话队列消息。
     private final MessageQueue messageQueue;
-
+    // 独立的 ReentrantLock，用于串行化发送方序列号相关的临界区操作（如 Session.sendRaw 期间）。
     private final Lock senderMsgSeqNumLock = new ReentrantLock();
+    // 独立的 ReentrantLock，用于串行化接收方序列号相关的临界区操作。
     private final Lock targetMsgSeqNumLock = new ReentrantLock();
-
+    // 标识当前会话是否为发起方（Initiator，为 true 时会主动发 Logon）；为 false 时通常作为接收方（Acceptor）。
     private final boolean initiator;
-
+    // 登录超时时间（毫秒），默认 10000L（10 秒）。
     private long logonTimeoutMs = 10000L;
+    // 登出超时时间（毫秒），默认 2000L（2 秒）。
     private long logoutTimeoutMs = 2000L;
-
+    // 是否已发出 Logon（35=A）消息。
     private boolean logonSent;
+    // 是否已收到对端 Logon（35=A）消息。
     private boolean logonReceived;
+    // 是否已发出 Logout（35=5）消息。
     private boolean logoutSent;
+    // 是否已收到对端 Logout（35=5）消息，默认 false。
     private boolean logoutReceived = false;
+    // 已发出的未确认 TestRequest（35=1）计数，收到对端消息/心跳后清零。
     private int testRequestCounter;
+    // 最近一次发送消息的时间戳（毫秒，基于 SystemTime）。
     private long lastSentTime;
+    // 最近一次收到消息的时间戳（毫秒，基于 SystemTime）。
     private long lastReceivedTime;
+    // 发送 TestRequest 的延迟乘数，用于计算何时需要发出测试请求。
     private final double testRequestDelayMultiplier;
+    // 心跳超时乘数，用于计算连接是否因长时间未收到对端消息而超时。
     private final double heartBeatTimeoutMultiplier;
+    // 心跳间隔对应的毫秒数，初始为 Long.MAX_VALUE，随 setHeartBeatInterval 更新。
     private long heartBeatMillis = Long.MAX_VALUE;
+    // 心跳间隔（单位：秒）。
     private int heartBeatInterval;
-
+    // 当前生效的重传区间对象，保存全局起止序号与分块重传当前结束序号。
     private final ResendRange resendRange = new ResendRange();
+    // 本端是否已发送过序列号重置（ResetSeqNumFlag=Y）。
     private boolean resetSent;
+    // 本端是否已收到对端的序列号重置。
     private boolean resetReceived;
+    // 登出原因描述文本（对应 Logout 中的 Text 信息）。
     private String logoutReason;
 
     /**
      * Indicates whether resetting the internal state is still pending.
      * Used when resetting sequence numbers after Logout.
      */
+    // 标识内部状态重置是否仍处于待执行状态（例如 Logout 后重置序列号场景），默认 false。
     private boolean resetStatePending = false;
 
     /*
@@ -79,8 +106,9 @@ public final class SessionState {
      * for a resend request i.e. they should be resending any necessary missing messages already. This value is used
      * to populate the resendRange if necessary.
      */
+    // 保存最近一次发出 Logon 时填入的 Tag 789（NextExpectedMsgSeqNum）值，初始为 0。
     private final AtomicInteger nextExpectedMsgSeqNum = new AtomicInteger(0);
-
+    // 初始化 SessionState 各字段
     public SessionState(Object lock, Log log, int heartBeatInterval, boolean initiator, MessageStore messageStore,
                         MessageQueue messageQueue, double testRequestDelayMultiplier, double heartBeatTimeoutMultiplier) {
         this.lock = lock;
@@ -92,13 +120,13 @@ public final class SessionState {
         this.testRequestDelayMultiplier = testRequestDelayMultiplier;
         this.heartBeatTimeoutMultiplier = heartBeatTimeoutMultiplier;
     }
-
+    // 在 lock 同步块内返回当前心跳间隔（秒）
     public int getHeartBeatInterval() {
         synchronized (lock) {
             return heartBeatInterval;
         }
     }
-
+    // 在 lock 同步块内更新 heartBeatInterval（秒），并将 heartBeatMillis 同步更新为 TimeUnit.SECONDS.toMillis(heartBeatInterval)。
     public void setHeartBeatInterval(int heartBeatInterval) {
         synchronized (lock) {
             this.heartBeatInterval = heartBeatInterval;

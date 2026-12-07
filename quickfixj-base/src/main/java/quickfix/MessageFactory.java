@@ -26,6 +26,8 @@ import quickfix.field.ApplVerID;
  *
  * see quickfix.Session
  */
+// quickfix.MessageFactory 是 QuickFIX/J 中用于按 FIX 协议版本、消息类型或重复组计数字段动态实例化具体 Message 与 Group 对象的工厂接口，主要供 quickfix.Session（如解析入站报文、构造会话/应用消息或构建重复组时）调用。
+//
 public interface MessageFactory {
 
     /**
@@ -35,6 +37,9 @@ public interface MessageFactory {
      * @param msgType the FIX message type (for example, "D" for an order)
      * @return a message instance
      */
+    // 根据指定的 FIX 协议起始字符串（beginString）和消息类型（msgType），创建一个对应的 Message 实例。
+    // beginString（String）：FIX 协议版本标识，例如 "FIX.4.2"、"FIX.4.4" 或 "FIXT.1.1"。
+    // msgType（String）：FIX 消息类型（对应标签 35 / MsgType），例如 "D"（单笔订单 NewOrderSingle）、"8"（执行报告 ExecutionReport）。
     Message create(String beginString, String msgType);
 
     /**
@@ -45,6 +50,7 @@ public interface MessageFactory {
      * @param msgType the FIX message type (for example, "D" for an order)
      * @return a message instance
      */
+    // 在 FIXT 1.1 等会话层与业务应用层版本可分离的场景下，结合 beginString、applVerID 和 msgType 创建对应的 Message 实例。
     default Message create(String beginString, ApplVerID applVerID, String msgType) {
         return create(beginString, msgType);
     }
@@ -64,5 +70,6 @@ public interface MessageFactory {
      * @param correspondingFieldID the fieldID of the field in the group
      * @return group, or null if the group can't be created.
      */
+    // 根据指定的 FIX 版本、所属外层消息类型以及重复组计数字段 ID，创建一个对应的 Group 实例（用于解析或组装嵌套/平级重复组）。
     Group create(String beginString, String msgType, int correspondingFieldID);
 }

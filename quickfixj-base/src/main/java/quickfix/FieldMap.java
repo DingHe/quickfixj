@@ -45,14 +45,22 @@ import java.util.Map.Entry;
 /**
  * Field container used by messages, groups, and composites.
  */
+// QuickFIX/J 中用于承载 FIX 字段与重复组（Repeating Group）的核心抽象容器基类（实现了 java.io.Serializable 与 Iterable<Field<?>>）
+// Message、Message.Header、Message.Trailer、Group 以及 MessageComponent 均围绕或继承自 FieldMap
+// 主要职责包括：
+// 字段存储与排序：使用 TreeMap<Integer, Field<?>> 存储字段；若指定了 fieldOrder（如特定 Group 或 Header/Trailer 的字段顺序），则按自定义顺序排列，未指定顺序的字段排在最后并按标签号升序排列。
+// 类型化读写与校验：为 String、byte[]、boolean、char/char[]、int、double、BigDecimal、LocalDateTime、LocalTime、LocalDate 等提供强类型 set* / get* 及 setField / getField 方法，并在缺失字段或类型转换失败时抛出 FieldNotFound 或 FieldException。
+// 重复组（Repeating Group）管理：通过 TreeMap<Integer, List<Group>> 按计数标签（Count Tag，如 NoPartyIDs(453)）管理重复组实例列表，并同步维护组数量字段。
+// 序列化长度、校验和与线缆拼接计算：支持将字段与嵌套组递归拼接到 StringBuilder（calculateString），计算 FIX 报文体/长度（calculateLength）和校验和（calculateChecksum）。
+
 public abstract class FieldMap implements Serializable, Iterable<Field<?>> {
 
     static final long serialVersionUID = -3193357271891865972L;
-
+    // 可选的字段排序数组，规定特定上下文（如重复组或报文头/尾）中字段的排列先后顺序；为 null 时表示无自定义字段顺序。
     private final int[] fieldOrder;
-
+    // 存储“FIX 标签号（Integer） -> 字段对象（Field<?>）”的有序映射，按 fieldOrder（若非空）或自然标签升序组织字段。
     protected final TreeMap<Integer, Field<?>> fields;
-
+    // 存储“重复组计数标签（Integer） -> 重复组实例列表（List<Group>）”的映射，按组计数标签升序保存各重复组数据。
     protected final TreeMap<Integer, List<Group>> groups = new TreeMap<>();
 
     /**
@@ -97,7 +105,7 @@ public abstract class FieldMap implements Serializable, Iterable<Field<?>> {
     public boolean isEmpty() {
         return fields.isEmpty();
     }
-
+    // 在 fieldOrder 数组中查找指定标签 field 的下标；若找到返回索引（0 起始），若未找到或 fieldOrder 为 null 则返回 -1。
     protected static int indexOf(int field, int[] fieldOrder) {
         if (fieldOrder != null) {
             for (int i = 0; i < fieldOrder.length; i++) {
@@ -108,11 +116,13 @@ public abstract class FieldMap implements Serializable, Iterable<Field<?>> {
         }
         return -1;
     }
-
+    // 判断标签 field 是否出现在 fieldOrder 排序数组中（即 indexOf(field, fieldOrder) > -1）。
     private static boolean isOrderedField(int field, int[] fieldOrder) {
         return indexOf(field, fieldOrder) > -1;
     }
 
+    // 比较两个标签 tag1 与 tag2 的顺序：若至少有一个标签在 fieldOrder 中指定了顺序（rank != Integer.MAX_VALUE），按 rank1 - rank2 排序；
+    // 若两者均未指定顺序，则按 tag1 - tag2 标签号升序排序。
     private class FieldOrderComparator implements Comparator<Integer>, Serializable {
         static final long serialVersionUID = 3416006398018829270L;
 
@@ -130,30 +140,30 @@ public abstract class FieldMap implements Serializable, Iterable<Field<?>> {
                     : tag1 - tag2; // order by tag if both tags have unspecified ordering
         }
     }
-
+    // 用另一个 FieldMap 的字段覆盖当前容器
     public void setFields(FieldMap fieldMap) {
         fields.clear();
         fields.putAll(fieldMap.fields);
     }
-
+    // 将 MessageComponent 中的字段与组拷贝到当前 FieldMap
     protected void setComponent(MessageComponent component) {
         component.copyTo(this);
     }
-
+    // 先清空 component（component.clear()），再从当前 FieldMap 提取对应数据填充到 component
     protected void getComponent(MessageComponent component) {
         component.clear();
         component.copyFrom(this);
     }
-
+    // 用另一个 FieldMap 的重复组覆盖当前容器
     public void setGroups(FieldMap fieldMap) {
         groups.clear();
         groups.putAll(fieldMap.groups);
     }
-
+    // 将指定计数标签 key 对应的重复组列表 groupList 存入 groups
     protected void setGroups(int key, List<Group> groupList) {
         groups.put(key, groupList);
     }
-
+    // 将 String 值封装为 StringField(field, value) 并存入 fields。
     public void setString(int field, String value) {
         setField(new StringField(field, value));
     }
@@ -478,7 +488,9 @@ public abstract class FieldMap implements Serializable, Iterable<Field<?>> {
             buffer.append('\001');
         }
     }
-
+    // 按 FIX 顺序将字段与重复组内容拼接到 buffer：先输出 preFields 中的指定字段；
+    // 再遍历 fields 输出非预/后置且非组字段（若遇有序组字段且组数大于 0，先输出组计数字段再递归输出各组）；
+    // 随后输出无固定排序的重复组计数字段及各组内容；最后输出 postFields 中的指定字段。
     protected void calculateString(StringBuilder buffer, int[] preFields, int[] postFields) {
         if (preFields != null) {
             for (int preField : preFields) {
@@ -522,9 +534,9 @@ public abstract class FieldMap implements Serializable, Iterable<Field<?>> {
             }
         }
     }
-
+    // 判断当前字符集下字符串字符数与编码字节数是否等价
     private static final boolean IS_STRING_EQUIVALENT = CharsetSupport.isStringEquivalent(CharsetSupport.getCharsetInstance());
-
+    // 计算 FIX 长度统计字节数
     int calculateLength() {
         int result = 0;
         for (final Field<?> field : fields.values()) {
@@ -558,7 +570,7 @@ public abstract class FieldMap implements Serializable, Iterable<Field<?>> {
             return 1;
         return (int)(num > 0 ? Math.log10(num) + 1 : Math.log10(-num) + 2);
     }
-
+    // 计算 FIX 校验和（对 0xFF 按位与）
     int calculateChecksum() {
         int result = 0;
         for (final Field<?> field : fields.values()) {
@@ -596,6 +608,7 @@ public abstract class FieldMap implements Serializable, Iterable<Field<?>> {
      * @param tag the count tag number
      * @return the number of times the group repeats
      */
+    //返回指定重复组计数标签 tag 下的组实例数量
     public int getGroupCount(int tag) {
         return getGroups(tag).size();
     }

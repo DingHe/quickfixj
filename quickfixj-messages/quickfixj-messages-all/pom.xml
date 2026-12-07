@@ -41,6 +41,8 @@
 			<build>
 				<plugins>
 					<plugin>
+						<!-- 在 generate-sources 阶段调用 xml-maven-plugin 的 transform 目标，
+						使用 minimiseOrchestra.xsl 对解包出来的 FIX Orchestra 仓库文件进行 XSLT 裁剪，并输出精简后的 XML 供后续 Orchestra 代码生成器使用。-->
 						<groupId>org.codehaus.mojo</groupId>
 						<artifactId>xml-maven-plugin</artifactId>
 						<executions>
@@ -53,11 +55,16 @@
 							<configuration>
 								<transformationSets>
 									<transformationSet>
+										<!-- 指定待转换源文件的输入目录。
+										该目录正是前面 maven-dependency-plugin（unpack-repository）将 quickfixj-orchestration 中的 FIX*.xml 与 Orchestra*.xml 解包存放的位置。-->
 										<dir>${project.build.directory}/dependency/repository</dir>
+										<!-- 指定 XSLT 转换后精简 XML 的输出目录（位于 target/generated-resources/min 下）。-->
 										<outputDir>${project.build.directory}/generated-resources/min</outputDir>
 										<includes>
+											<!-- 通过 Maven 属性 ${orchestra.file} 精确限定只转换指定的 Orchestra 文件，而不是目录中所有解包出来的 XML 文件。-->
 											<include>${orchestra.file}</include>
 										</includes>
+										<!-- 指定裁剪规则所用的 XSLT 样式表路径（当前模块 src/main/xsl/minimiseOrchestra.xsl），按样式表中定义的白名单模板过滤掉测试与最小化构建不需要的字段、组件、组和消息-->
 										<stylesheet>${project.basedir}/src/main/xsl/minimiseOrchestra.xsl</stylesheet>
 									</transformationSet>
 								</transformationSets>
@@ -65,12 +72,15 @@
 							</execution>
 						</executions>
 					</plugin>
+					<!-- 作用是在 generate-sources 阶段调用 QuickFIX/J 自研的 Orchestra 代码生成插件，根据裁剪后的 FIX Orchestra XML 生成 FIX Latest 对应的 Java 源码。-->
 					<plugin>
 						<groupId>org.quickfixj.orchestra</groupId>
+						<!-- 指定 QuickFIX/J 的 Orchestra 代码生成器 Maven 插件，负责解析 FIX Orchestra 仓库规范并生成对应的消息/组件/组/字段 Java 类。-->
 						<artifactId>quickfixj-from-fix-orchestra-code-generator-maven-plugin</artifactId>
 						<executions>
 							<execution>
 								<phase>generate-sources</phase>
+								<!-- 指定执行插件的 codeGeneration 目标，触发 Java 源码生成流程。-->
 								<goals>
 									<goal>codeGeneration</goal>
 								</goals>
@@ -79,6 +89,7 @@
 						</executions>
 						<configuration>
 							<orchestration>${project.build.directory}/generated-resources/min/${orchestra.file}</orchestration>
+							<!-- 指定生成的 Java 源码输出目录-->
 							<outputDirectory>${project.build.directory}/generated-sources</outputDirectory>
 							<excludeSession>true</excludeSession><!-- fixt11 has already been generated -->
 							<generateFixt11Package>false</generateFixt11Package>
@@ -200,6 +211,8 @@
 			</testResource>
 		</testResources>
 		<plugins>
+			<!-- 使用 org.apache.maven.plugins:maven-dependency-plugin 的 unpack 目标，
+			在构建早期将其他模块产物中的 XML 规范文件和 FIXT.1.1 Java 源码解包到本地目录，为后续的 XSLT 裁剪、代码生成与资源打包做准备。-->
 			<plugin>
 				<groupId>org.apache.maven.plugins</groupId>
 				<artifactId>maven-dependency-plugin</artifactId>
@@ -222,6 +235,7 @@
 							</artifactItems>
 						</configuration>
 					</execution>
+					<!-- 解包 FIXT.1.1 Java 源码-->
 					<execution>
 						<id>unpack-fixt11-sources</id>
 						<phase>generate-sources</phase>
@@ -243,6 +257,10 @@
 					</execution>
 				</executions>
 			</plugin>
+			<!-- 使用 org.quickfixj:quickfixj-codegenerator 插件的 generate 目标，
+			依次为传统 XML 字典版本的 FIX 协议（FIX 4.0 至 FIX 5.0 SP2，共 8 个版本）生成对应的消息类与字段类 Java 源码。
+			统一输出约定：所有版本生成的消息类按各自协议版本放入独立的 quickfix.fix* 包，而字段类则统一汇总生成到 quickfix.field 包，并通过 ${generator.decimal} 控制小数类型生成方式
+			-->
 			<plugin>
 				<groupId>org.quickfixj</groupId>
 				<artifactId>quickfixj-codegenerator</artifactId>
@@ -347,6 +365,10 @@
 				</executions>
 			</plugin>
 			<!-- exclude classes that are provided by the quickfixj-base dependency -->
+			<!-- 解决重复字段类冲突：前面 quickfixj-codegenerator 为 FIX 4.0～5.0 SP2 生成字段类、Orchestra 代码生成器及 unpack-fixt11-sources 合并源码时，
+			都会把对应的字段类输出到 ${project.build.directory}/generated-sources/quickfix/field/。
+			然而这些协议头/会话管理/通用字段类已经由底层 quickfixj-base 依赖提供。
+			若不删除生成的同名 .java 文件，后续编译或打包（尤其在模块化/类路径隔离或避免覆盖 quickfixj-base 实现时）会产生重复类或版本不一致风险。-->
 			<plugin>
 			  <groupId>org.apache.maven.plugins</groupId>
 			  <artifactId>maven-antrun-plugin</artifactId>

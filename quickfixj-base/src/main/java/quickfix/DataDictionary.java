@@ -58,19 +58,34 @@ import static quickfix.FileUtil.Location.URL;
 /**
  * Provide the message metadata for various versions of FIX.
  */
+// quickfix.DataDictionary 是 QuickFIX/J 中用于加载、存储与查询各版本 FIX 协议元数据，并执行 FIX 消息结构与字段校验的核心类。
+// 通常从 XML 格式的 FIX 数据字典文件（如 FIX44.xml、FIX50SP2.xml）或输入流加载规范定义，主要职责包括：
+// 版本与分类元数据管理：记录协议版本信息（BeginString、完整版本、主/次版本、ServicePack、ExtensionPack）、消息类型（MsgType）及消息归类（会话管理类 admin 与业务类 app）。
+// 字段、枚举值与重复组定义查询：维护标签号（Tag）与字段名、字段类型（FieldType）、合法枚举值（含多值字符串 MultipleValueString / MultipleCharValue / MultipleStringValue）以及重复组（GroupInfo）的映射关系。
+// 消息与字段合规性校验：在消息解析或业务校验阶段，检查协议版本匹配、消息类型合法性、必填字段完整性、字段类型格式、枚举取值范围以及重复组数量一致性，并在违规时抛出 FieldException、IncorrectTagValue、IncorrectDataFormat、UnsupportedVersion 或 ConfigError。
+// 字典深拷贝：支持通过拷贝构造与内部复制方法克隆字典及嵌套重复组字典。
 public class DataDictionary {
+    // FIXT 传输层协议前缀常量 "FIXT"。
     private static final String FIXT_PREFIX = "FIXT";
+    // 标准 FIX 协议前缀常量 "FIX"。
     private static final String FIX_PREFIX = "FIX";
+    // 枚举值通配标记常量，表示该字段允许任意值。
     public static final String ANY_VALUE = "__ANY__";
+    // 消息头在消息级映射（如 messageFields、requiredFields、groups）中的键标识。
     public static final String HEADER_ID = "HEADER";
+    // 消息尾在消息级映射中的键标识。
     public static final String TRAILER_ID = "TRAILER";
+    // 会话管理类消息分类标识 "admin"。
     private static final String MESSAGE_CATEGORY_ADMIN = "admin";
+    // 业务应用类消息分类标识 "app"。
     private static final String MESSAGE_CATEGORY_APP = "app";
-
+    // 用户自定义标签（User-Defined Field）的起始标签号阈值 5000。
     private static final int USER_DEFINED_TAG_MIN = 5000;
+    // 否定/否常量字符串 "N"。
     private static final String NO = "N";
-
+    // JDK 内置 Xerces DocumentBuilderFactory 实现类名。
     private static final String JDK_DOCUMENT_BUILDER_FACTORY_NAME = "com.sun.org.apache.xerces.internal.jaxp.DocumentBuilderFactoryImpl";
+    // 默认 DocumentBuilderFactory 供应器，用于创建 XML 解析器并禁用外部 DTD/Schema 访问以防范 XXE 风险。
     private static final Supplier<DocumentBuilderFactory> DEFAULT_DOCUMENT_BUILDER_FACTORY_SUPPLIER = createDocumentBuilderFactorySupplier();
 
     private static Supplier<DocumentBuilderFactory> createDocumentBuilderFactorySupplier() {
@@ -86,27 +101,47 @@ public class DataDictionary {
             return documentBuilderFactory;
         };
     }
-
+    // 标记当前字典是否已设置版本信息（setVersion 时置为 true）。
     private boolean hasVersion = false;
+    // 存储字典对应的 FIX 协议起始版本（如 FIX.4.4、FIX.5.0、FIXT.1.1）。
     private String beginString;
+    // 存储包含 SP/EP 等扩展信息的完整版本字符串（如 FIX.5.0.SP2_EP260）。
     private String fullVersion;
+    // 存储 FIX 主版本号字符串（如 "4"、"5" 或 "Latest"）。
     private String majorVersion;
+    // 存储 FIX 次版本号整数（未定义时为 0）。
     private int minorVersion;
+    // 存储扩展包（Extension Pack，EP）编号（未定义时为 0）。
     private int extensionPack;
+    // 存储服务包（Service Pack，SP）编号（未定义时为 0）。
     private int servicePack;
+    // 记录“消息类型（或 HEADER/TRAILER） -> 允许出现的字段标签集合”。
     private final Map<String, Set<Integer>> messageFields = new HashMap<>();
+    // 记录“消息类型（或 HEADER/TRAILER） -> 必填字段标签集合”。
     private final Map<String, Set<Integer>> requiredFields = new HashMap<>();
+    // 存储当前字典支持的所有合法消息类型（MsgType）集合。
     private final Set<String> messages = new HashSet<>();
+    // 记录“消息类型 -> 所属类别（admin 或 app）”。
     private final Map<String, String> messageCategory = new HashMap<>();
+    // 记录“消息名称 -> 消息类型（MsgType）”的反向映射。
     private final Map<String, String> messageTypeForName = new HashMap<>();
+    // 按声明顺序存储字典中定义的所有字段标签号。
     private final LinkedHashSet<Integer> fields = new LinkedHashSet<>();
+    // 记录“字段标签号 -> 合法枚举值集合”。
     private final Map<Integer, FieldType> fieldTypes = new HashMap<>();
+    // 记录“字段标签号 -> 字段名称”。
     private final Map<Integer, Set<String>> fieldValues = new HashMap<>();
+    // 记录“字段标签号 -> 字段名称”。
     private final Map<Integer, String> fieldNames = new HashMap<>();
+    // 记录“字段名称 -> 字段标签号”的映射。
     private final Map<String, Integer> names = new HashMap<>();
+    // 按字段标签与枚举值索引枚举值名称（及按名称反查值）。
     private final IntegerStringMap<String> valueNames = new IntegerStringMap<>();
+    // 按消息类型（或 HEADER）与计数标签索引重复组元数据（GroupInfo）。
     private final StringIntegerMap<GroupInfo> groups = new StringIntegerMap<>();
+    // 存储 XML 数据字典中定义的组件（Component）DOM 节点映射。
     private final Map<String, Node> components = new HashMap<>();
+    // 缓存的有序字段标签数组
     private int[] orderedFieldsArray;
 
     private DataDictionary() {
@@ -118,6 +153,7 @@ public class DataDictionary {
      * @param location a URL or file system path
      * @throws ConfigError
      */
+    // 从 URL 或文件系统路径加载数据字典，使用默认 DocumentBuilderFactory 供应器。
     public DataDictionary(String location) throws ConfigError {
         this(location, DEFAULT_DOCUMENT_BUILDER_FACTORY_SUPPLIER);
     }
@@ -129,6 +165,7 @@ public class DataDictionary {
      * @param documentBuilderFactorySupplier custom document builder factory supplier
      * @throws ConfigError
      */
+    // 从 URL 或文件路径加载数据字典，使用自定义 DocumentBuilderFactory 供应器调用 read(...)。
     public DataDictionary(String location, Supplier<DocumentBuilderFactory> documentBuilderFactorySupplier) throws
                                                                                                             ConfigError {
         read(location, documentBuilderFactorySupplier.get());
@@ -140,6 +177,7 @@ public class DataDictionary {
      * @param in the input stream
      * @throws ConfigError
      */
+    // 从输入流加载数据字典，使用默认 DocumentBuilderFactory 供应器。
     public DataDictionary(InputStream in) throws ConfigError {
         this(in, DEFAULT_DOCUMENT_BUILDER_FACTORY_SUPPLIER);
     }
@@ -151,6 +189,7 @@ public class DataDictionary {
      * @param documentBuilderFactorySupplier custom document builder factory supplier
      * @throws ConfigError
      */
+    // 从输入流加载数据字典，使用自定义工厂供应器调用 load(...)。
     public DataDictionary(InputStream in, Supplier<DocumentBuilderFactory> documentBuilderFactorySupplier) throws ConfigError {
         load(in, documentBuilderFactorySupplier.get());
     }
@@ -160,10 +199,11 @@ public class DataDictionary {
      *
      * @param source the source dictionary that will be copied into this dictionary
      */
+    // 拷贝构造方法，调用 copyFrom(source) 复制源字典元数据。
     public DataDictionary(DataDictionary source) {
         copyFrom(source);
     }
-
+    // 设置 this.beginString 并将 hasVersion 置为 true。
     private void setVersion(String beginString) {
         this.beginString = beginString;
         hasVersion = true;
@@ -220,11 +260,11 @@ public class DataDictionary {
     public String getMajorVersion() {
         return majorVersion;
     }
-
+    // 将字段标签号 field 加入 fields 集合。
     private void addField(int field) {
         fields.add(field);
     }
-
+    // 注册字段名与标签的双向映射；若同名字段已定义则抛出 ConfigError。
     private void addFieldName(int field, String name) throws ConfigError {
         if (names.put(name, field) != null) {
             throw new ConfigError("Field named " + name + " defined multiple times");
@@ -241,7 +281,7 @@ public class DataDictionary {
     public String getFieldName(int field) {
         return fieldNames.get(field);
     }
-
+    // 向 valueNames 添加某字段枚举值与名称的映射。
     private void addValueName(int field, String value, String name) {
         valueNames.put(field, value, name);
     }
@@ -253,6 +293,7 @@ public class DataDictionary {
      * @param value the value
      * @return the value's name
      */
+    // 根据字段标签和枚举值返回枚举值名称。
     public String getValueName(int field, String value) {
         return valueNames.get(field, value);
     }
@@ -284,10 +325,11 @@ public class DataDictionary {
      * @param field the tag
      * @return the field type
      */
+    // 返回指定标签的 FieldType 数据类型。
     public FieldType getFieldType(int field) {
         return fieldTypes.get(field);
     }
-
+    // 将消息类型 msgType 加入 messages，并在 msgName != null 时记录名称到类型的映射。
     private void addMsgType(String msgType, String msgName) {
         messages.add(msgType);
         if (msgName != null) {
@@ -312,6 +354,7 @@ public class DataDictionary {
      * @param msgType the message type value
      * @return true if the message type if defined, false otherwise
      */
+    // 判断 msgType 是否为当前字典支持的消息类型。
     public boolean isMsgType(String msgType) {
         return messages.contains(msgType);
     }
@@ -323,6 +366,7 @@ public class DataDictionary {
      * @return true, if the msgType is a AdminMessage
      *         false, if the msgType is a ApplicationMessage
      */
+    // 判断 msgType 是否属于会话管理类消息（"admin"）。
     public boolean isAdminMessage(String msgType) {
         // Categories are interned
         return MESSAGE_CATEGORY_ADMIN.equals(messageCategory.get(msgType));
@@ -335,11 +379,12 @@ public class DataDictionary {
      * @return true, if the msgType is a ApplicationMessage
      *         false, if the msgType is a AdminMessage
      */
+    // 判断 msgType 是否属于业务应用类消息（"app"）。
     public boolean isAppMessage(String msgType) {
         // Categories are interned
         return MESSAGE_CATEGORY_APP.equals(messageCategory.get(msgType));
     }
-
+    // 将字段标签 field 加入指定消息类型（或 HEADER/TRAILER）的允许字段集合。
     private void addMsgField(String msgType, int field) {
         messageFields.computeIfAbsent(msgType, k -> new HashSet<>()).add(field);
     }

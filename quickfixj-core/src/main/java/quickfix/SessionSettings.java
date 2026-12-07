@@ -493,25 +493,37 @@ public class SessionSettings {
         InputStream in = new ByteArrayInputStream(bytes);
         load(in);
     }
-
+    // 负责从输入字节流读取 FIX 配置文件内容，借助词法分析器 Tokenizer 扫描配置段落（[DEFAULT]、[SESSION]）与键值对（ID_TOKEN + 值标记），执行属性占位符插值（interpolate），
+    // 并将解析后的段落持久化存入 SessionSettings 实例中。
+    // InputStream inputStream（参数 1）：FIX 配置文件的字节输入流（如文件流、类路径资源流或内存字节流）；方法会通过 try-with-resources 包裹的 Reader 自动关闭底层流。
     private void load(InputStream inputStream) throws ConfigError {
         try (final Reader reader = new InputStreamReader(inputStream)) {
+            // 用于暂存正在解析的段落
             Properties currentSection = null;
+            // 记录当前所处段落的名称/标识
             String currentSectionId = null;
+            // 负责按 FIX 配置文件语法将字符流切分为段落标记、键名标记和值标记。
             final Tokenizer tokenizer = new Tokenizer();
             Tokenizer.Token token = tokenizer.getToken(reader);
+            // 只要还有未处理的词法标记（token != null），就持续解析当前标记并读取下一个标记。
             while (token != null) {
+                // 分支一：处理段落头标记（SECTION_TOKEN）：当遇到类似 [DEFAULT] 或 [SESSION] 的段落头时，进入段落切换逻辑。
                 if (token.getType() == Tokenizer.SECTION_TOKEN) {
+                    // 结算并保存上一个段落：在切换到新段落前，将此前累积的 (currentSectionId, currentSection) 提交给 storeSection(...) 保存
                     storeSection(currentSectionId, currentSection);
+                    // 判断是否为默认段落（不区分大小写）
                     if (token.getValue().equalsIgnoreCase(DEFAULT_SECTION_NAME)) {
                         currentSectionId = DEFAULT_SECTION_NAME;
                         currentSection = getSessionProperties(DEFAULT_SESSION_ID);
+                    // 判断是否为会话段落（不区分大小写）
                     } else if (token.getValue().equalsIgnoreCase(SESSION_SECTION_NAME)) {
                         currentSectionId = SESSION_SECTION_NAME;
                         currentSection = new Properties(getSessionProperties(DEFAULT_SESSION_ID));
                     }
+                // 分支二：处理配置键名标记（ID_TOKEN）：当当前标记为配置项键名时，准备读取其对应的配置值。
                 } else if (token.getType() == Tokenizer.ID_TOKEN) {
                     final Tokenizer.Token valueToken = tokenizer.getToken(reader);
+                    // 确认已处于有效段落上下文：只有当 currentSection 非 null（即键出现在某个段落内）时才写入配置。
                     if (currentSection != null) {
                         final String value = interpolate(valueToken.getValue());
                         currentSection.put(token.getValue(), value);

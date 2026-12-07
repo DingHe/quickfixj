@@ -26,6 +26,8 @@
 		<plugins>
 			<plugin>
 				<!-- prune classes that are not in the FIX Dictionaries specified below -->
+				<!-- 扫描 <fileset> 中最终生效的 XML 字典文件，提取其中声明/引用的字段集合，然后清理 <classesDirectory> 与 <generatedSourcesDirectory> 中不在这些字典范围内的字段类文件。-->
+				<!-- QuickFIX/J 专用于按 FIX 字典裁剪生成/编译字段类的构建插件。-->
 				<groupId>org.quickfixj</groupId>
 				<artifactId>quickfixj-class-pruner-maven-plugin</artifactId>
 				<executions>
@@ -35,13 +37,17 @@
 							<goal>prune</goal>
 						</goals>
 						<configuration>
+							<!-- 待裁剪的已编译字段字节码（.class）目录。-->
 							<classesDirectory>${project.basedir}/../quickfixj-messages-all/target/classes/quickfix/field</classesDirectory>
+							<!-- 待裁剪的已生成字段源码（.java）目录。-->
 							<generatedSourcesDirectory>${project.basedir}/../quickfixj-messages-all/target/generated-sources/quickfix/field</generatedSourcesDirectory>
 							<fileset>
+								<!-- 待裁剪的已生成字段源码（.java）目录。-->
 								<directory>${project.basedir}/../quickfixj-messages-all/target/classes/</directory>
 								<includes>
 								<include>**/*.xml</include>
 								</includes>
+								<!-- 从上述 **/*.xml 中排除以下 8 个字典文件，使剩下的 XML 字典成为决定保留哪些字段类的“准入依据”：-->
 								<excludes>
 									<exclude>**/FIXLatest.xml</exclude>
 									<exclude>OrchestraFIXLatest.xml</exclude>

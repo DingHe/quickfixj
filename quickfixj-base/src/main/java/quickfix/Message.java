@@ -72,24 +72,32 @@ import java.util.List;
 /**
  * Represents a FIX message.
  */
+// quickfix.Message 是 QuickFIX/J 中表示一条完整 FIX 协议消息 的核心类（继承自 FieldMap）
+// FIX 协议消息由消息头（Header）、消息体（Body，即当前 Message 自身继承自 FieldMap 的字段与组） 和 消息尾（Trailer） 三部分组成。Message 的主要职责包括：
+// 三段式结构封装：通过组合 Header 与 Trailer 实例、自身继承 FieldMap 承载消息体字段与重复组，完整表达 FIX 消息结构。
+// 线缆格式序列化与反序列化：将消息组装并计算 BodyLength(9) 与 CheckSum(10) 转为线缆字符串（toString()），保留原始解析文本（toRawString()），并支持按 DataDictionary 和 ValidationSettings 解析（fromString / parse）及校验和验证。
+// 会话身份与路由反转：按 SessionID 填充会话头字段（setSessionID），或根据入站消息头生成反向路由头字段（reverseRoute）。
+// 诊断与状态判断：提供诊断用 XML 导出（toXML 系列方法）、会话管理消息判定（isAdmin() / isApp()）、克隆（clone()）以及清空/重置（clear() / reset() / isEmpty()）。
+
 public class Message extends FieldMap {
 
     static final long serialVersionUID = -3193357271891865972L;
-
+    // 存储 FIX 消息头（Header）字段与重复组的容器实例（由 initializeHeader() / newHeader() 初始化）。
     protected Header header;
+    // 存储 FIX 消息尾（Trailer）字段与重复组的容器实例，默认按 TRAILER_FIELD_ORDER 排序。
     protected Trailer trailer = new Trailer();
-
+    // 用于在 parse(...) 解析或校验阶段捕获 FieldException 后暂存，供后续验证流程读取与处理。
     private volatile FieldException exception;
 
     public Message() {
         initializeHeader();
     }
-
+    // 将自定义字段顺序数组 fieldOrder 传给父类 FieldMap(fieldOrder)，并调用 initializeHeader() 初始化消息头。
     protected Message(int[] fieldOrder) {
         super(fieldOrder);
         initializeHeader();
     }
-
+    // 从原始 FIX 字符串 string 构造消息，默认启用校验（validate = true、validateChecksum = true），无数据字典。
     public Message(String string) throws InvalidMessage {
         initializeHeader();
         fromString(string, null, null, true, true);
@@ -150,13 +158,17 @@ public class Message extends FieldMap {
     }
 
     private static final class Context {
-
+        // 线程复用 StringBuilder 的容量上限阈值，超出时收缩并裁剪。
         private static final int MAX_MESSAGE_BUFFER_SIZE = 4096;
+        // 字符集等价场景下复用的 BodyLength 字段对象。
         private final BodyLength bodyLength = new BodyLength(100);
+        // 字符集等价场景下复用的 CheckSum 字段对象。
         private final CheckSum checkSum = new CheckSum("000");
+        // 线程复用的消息拼接缓冲区。
         private final StringBuilder stringBuilder = new StringBuilder(1024);
     }
-
+    // 线程局部存储，为每个线程维护复用的 Context 实例（含 BodyLength、CheckSum 占位字段和 StringBuilder），
+    // 减少 toString() 序列化时的对象分配与锁竞争。
     private static final ThreadLocal<Context> STRING_CONTEXTS = ThreadLocal.withInitial(Context::new);
 
     /**
@@ -168,6 +180,8 @@ public class Message extends FieldMap {
      * 
      * @return Message as String with calculated body length and checksum.
      */
+    // 负责将内存中的 FIX 消息对象（header、消息体 this、trailer）序列化为完整的线缆格式（Wire Format）字符串，
+    // 并自动计算与回填 BodyLength（标签 9）和 CheckSum（标签 10）的核心方法。
     @Override
     public String toString() {
         Context context = STRING_CONTEXTS.get();
@@ -197,9 +211,11 @@ public class Message extends FieldMap {
             stringBuilder.setLength(0);
         }
     }
-
+    // FIX 协议字段分隔符 SOH（ASCII 0x01，即 '\001'）的字符串常量。
     private static final String SOH = String.valueOf('\001');
+    // 定位消息中 BodyLength（标签 9）字段起始位置的搜索前缀（"\0019="）。
     private static final String BODY_LENGTH_FIELD = SOH + String.valueOf(BodyLength.FIELD) + '=';
+    // 定位消息中 CheckSum（标签 10）字段起始位置的搜索前缀（"\00110="）。
     private static final String CHECKSUM_FIELD = SOH + String.valueOf(CheckSum.FIELD) + '=';
 
     private static void setBodyLength(StringBuilder stringBuilder) {
@@ -236,7 +252,7 @@ public class Message extends FieldMap {
     public int bodyLength() {
         return header.calculateLength() + calculateLength() + trailer.calculateLength();
     }
-
+    // 线程局部的 DecimalFormat("000")，用于在非字符串等价字符集下将校验和格式化为 3 位补零字符串。
     private static final ThreadLocal<DecimalFormat> checksumFormat = ThreadLocal.withInitial(() -> new DecimalFormat("000"));
 
     private String checksum() {
@@ -473,9 +489,14 @@ public class Message extends FieldMap {
         super.reset();
         this.position = 0;
     }
-
+    // 用于表示 FIX 协议消息头（Header） 部分的字段与重复组（Repeating Group）集合
+    // 在 FIX 协议报文结构中，消息头位于消息体之前，承载会话标识、报文类型、序列号、发送时间及路由等头字段
+    // 如 BeginString(8)、BodyLength(9)、MsgType(35)、SenderCompID(49)、TargetCompID(56)、MsgSeqNum(34)、SendingTime(52) 等）
+    // Header 依托 FieldMap 的有序字段与组存储能力，并在序列化拼接时排除 BeginString、BodyLength、MsgType 这三个由外层/固定顺序单独处理的头部字段，避免在通用头字段遍历阶段重复输出。
     public static class Header extends FieldMap {
         static final long serialVersionUID = -3193357271891865972L;
+        // 头部序列化排除标签数组
+        // 在调用父类 FieldMap.calculateString(...) 拼接消息头字段时，将这三个标签传入前置排除列表，防止被当作普通头部字段重复输出。
         private static final int[] EXCLUDED_HEADER_FIELDS = { BeginString.FIELD, BodyLength.FIELD,
                 MsgType.FIELD };
 
@@ -492,11 +513,14 @@ public class Message extends FieldMap {
             super.calculateString(buffer, EXCLUDED_HEADER_FIELDS, postFields);
         }
     }
-
+    // Message.Trailer 是 quickfix.Message 中的静态嵌套类，继承自 FieldMap，用于表示 FIX 协议消息尾（Trailer） 部分的字段与重复组（Repeating Group）集合。
+    // 在 FIX 协议报文中，消息尾位于消息体之后，承载尾部校验与签名相关字段（典型为 SignatureLength(93)、Signature(89) 以及必须位于报文最末端的 CheckSum(10)）。
     public static class Trailer extends FieldMap {
         static final long serialVersionUID = -3193357271891865972L;
+        // 默认的消息尾字段排序数组，规定尾部字段的先后顺序为 SignatureLength.FIELD（标签 93）、Signature.FIELD（标签 89）、CheckSum.FIELD（标签 10）。
         private static final int[] TRAILER_FIELD_ORDER = { SignatureLength.FIELD, Signature.FIELD,
                 CheckSum.FIELD };
+        // 序列化拼接时的后置字段数组，包含 CheckSum.FIELD（标签 10）。在调用父类 FieldMap.calculateString 时传入该数组，确保校验和字段在其他尾部字段及尾部重复组之后输出，符合 FIX 协议规范。
         private static final int[] TRAILER_POST_FIELDS = { CheckSum.FIELD };
 
         public Trailer() {
@@ -512,7 +536,8 @@ public class Message extends FieldMap {
             super.calculateString(buffer, null, TRAILER_POST_FIELDS);
         }
     }
-
+    // 用于根据传入的入站消息头（header），将当前消息（this）的 this.header 路由字段反转
+    // （例如在构造回复、拒绝或转发响应消息时，把原发送方变为新目标方、原目标方变为新发送方，并互换代发/投递路由字段）。
     public void reverseRoute(Header header) throws FieldNotFound {
         this.header.removeField(BeginString.FIELD);
         this.header.removeField(SenderCompID.FIELD);
@@ -604,7 +629,7 @@ public class Message extends FieldMap {
         }
         parse(messageData, sessionDictionary, applicationDictionary, validationSettings, doValidation, validateChecksum);
     }
-
+    // 包级可见核心解析方法，负责按 FIX 协议报文的三段式结构（Header -> Body -> Trailer）协调解析原始报文字符串，并在启用校验时执行 CheckSum(10) 校验和验证，同时统一捕获字段级校验异常（FieldException）暂存到 this.exception 中。
     void parse(String messageData, DataDictionary sessionDataDictionary,
                DataDictionary applicationDataDictionary, ValidationSettings validationSettings, boolean doValidation,
                boolean validateChecksum) throws InvalidMessage {
@@ -635,9 +660,19 @@ public class Message extends FieldMap {
             throw MessageUtils.newInvalidMessageException("Field not found: " + e.field + " in " + messageData, this);
         }
     }
+    // 负责解析 FIX 协议消息头（Header） 的私有方法
+    // 在解析游标当前位置读取消息前导字段（BeginString、BodyLength、MsgType）及后续的头部字段与头内重复组，并在遇到不属于消息头的字段时将其回退，交由后续的 parseBody 处理。
+    // dd（DataDictionary）：用于解析消息头的数据字典（通常为会话级字典 sessionDataDictionary），提供头部字段判定、头内重复组（DataDictionary.HEADER_ID）定义以及提取字段时的字典辅助信息；可为 null。
+    // dds（ValidationSettings）：消息校验设置对象，在解析头内重复组（parseGroup）时传入，控制组分隔符与组字段顺序等校验行为。
+    // doValidation（boolean）：总校验开关。为 true 时会严格检查报文开头的三个固定字段顺序，并将该标志传递给 parseGroup；为 false 时跳过开头三字段顺序检查。
 
     private void parseHeader(DataDictionary dd, ValidationSettings dds, boolean doValidation) throws InvalidMessage {
+        // 判断是否开启了验证。只有在 doValidation 为 true 时，才强制校验消息头最前面的三个标准字段顺序。
         if (doValidation) {
+            // 按 FIX 协议规范依次检查接下来的三个字段是否分别为：
+            // BeginString（标签 8，如 FIX.4.4 / FIXT.1.1）
+            // BodyLength（标签 9）
+            // MsgType（标签 35）
             final boolean validHeaderFieldOrder = isNextField(dd, header, BeginString.FIELD)
                     && isNextField(dd, header, BodyLength.FIELD)
                     && isNextField(dd, header, MsgType.FIELD);
@@ -647,22 +682,29 @@ public class Message extends FieldMap {
                 throw MessageUtils.newInvalidMessageException("Header fields out of order in " + messageData, MessageUtils.getMinimalMessage(messageData));
             }
         }
-
+        // 从当前解析位置提取下一个 StringField，传入 dd 和 header 作为上下文，赋值给局部变量 field。
         StringField field = extractField(dd, header);
+        // 当前提取到的 field 不为 null，且通过 isHeaderField(field, dd) 判定它属于消息头字段。
         while (field != null && isHeaderField(field, dd)) {
+            // 将当前确认属于消息头的字段存入 this.header（Message.Header 实例，继承自 FieldMap）。
             header.setField(field);
-
+            // 检查数据字典 dd 是否非空，且当前字段标签在 DataDictionary.HEADER_ID（"HEADER"）下是否是一个重复组（Repeating Group）的计数字段（如 NoHops）。
             if (dd != null && dd.isGroup(DataDictionary.HEADER_ID, field.getField())) {
+                // 若当前字段是头部的重复组计数字段，调用 parseGroup 解析该重复组及其组内字段（可能包含嵌套组），并将解析出的组挂载到 header 上。
                 parseGroup(DataDictionary.HEADER_ID, field, dd, dd, dds, header, doValidation);
             }
 
             field = extractField(dd, header);
         }
+        // 将循环退出时读到的最后一个 field 回退（放回解析缓冲区/游标回退，即使该 field 为 null 也安全处理），保证紧随消息头之后的第一个非头字段不会被漏掉，而是由随后的 parseBody 正常读取。
         pushBack(field);
     }
-
+    // 用于在解析消息头前导字段（parseHeader 在开启 doValidation 时检查 BeginString(8)、BodyLength(9)、MsgType(35) 顺序）时，判断下一个字段是否符合期望的标签号（tag），并在匹配时将其写入目标 Header。
+    //
     private boolean isNextField(DataDictionary dd, Header fields, int tag) throws InvalidMessage {
+        // 从当前解析位置提取下一个字段并赋值给局部常量 field
         final StringField field = extractField(dd, header);
+        // 若已到达报文末尾（field == null），或提取到的字段标签号不等于期望的 tag（field.getTag() != tag），则返回 false
         if (field == null || field.getTag() != tag) {
             return false;
         }
@@ -677,15 +719,23 @@ public class Message extends FieldMap {
             throw MessageUtils.newInvalidMessageException(e.getMessage() + " in " + messageData, this);
         }
     }
-
+    // 负责解析 FIX 协议消息体（Body）字段及消息体重复组的核心私有方法。
+    // 循环提取字段并分流处理：遇到消息尾字段（Trailer Field）时回退并结束消息体解析；
+    // 遇到误出现在消息体位置的头字段（Header Field）时先写入 header（并按校验配置决定是否抛出乱序异常）；其余字段则写入当前 Message（继承自 FieldMap 的消息体容器），并在匹配重复组计数字段时调用 parseGroup 递归解析。
+    // sessionDataDictionary（DataDictionary）：会话层数据字典（FIX 4.x 中通常与应用字典相同，FIXT 1.1 中对应传输层/会话头定义），用于判定消息体中混入的字段是否为头部字段（isHeaderField）以及识别头部重复组（DataDictionary.HEADER_ID）。
+    // applicationDataDictionary（DataDictionary）：应用层数据字典，用于提取字段时识别原始数据字段，并在当前消息类型（getMsgType()）下判定某字段是否为消息体重复组计数字段。
+    //
     private void parseBody(DataDictionary sessionDataDictionary, DataDictionary applicationDataDictionary, ValidationSettings dds, boolean doValidation) throws InvalidMessage {
+        // 提取消息体的第一个字段
         StringField field = extractField(applicationDataDictionary, this);
         while (field != null) {
+            // 判断当前字段标签是否属于消息尾字段（isTrailerField(field.getField())，如 SignatureLength(93)、Signature(89)、CheckSum(10)）：
             if (isTrailerField(field.getField())) {
+                // 将该尾部字段回退暂存，供随后的 parseTrailer 读取；
                 pushBack(field);
                 return;
             }
-
+            // 若不是尾部字段，进一步判断该字段是否属于消息头字段
             if (isHeaderField(field, sessionDataDictionary)) {
                 // An acceptance test requires the sequence number to
                 // be available even if the related field is out of order
@@ -699,6 +749,8 @@ public class Message extends FieldMap {
                             field.getTag());
                 }
             } else {
+            // 若字段既不是尾部字段也不是头部字段，则按常规消息体字段处理，进入 else 分支。
+            // 若 applicationDataDictionary 非空，且在当前消息类型 getMsgType() 下该字段标签是一个重复组计数字段，则调用 parseGroup 解析该重复组并存入当前消息体（this）。
                 setField(this, field);
                 // Group case
                 if (applicationDataDictionary != null && applicationDataDictionary.isGroup(getMsgType(), field.getField())) {
@@ -826,7 +878,7 @@ public class Message extends FieldMap {
         }
         return false;
     }
-
+    // 解析消息尾部
     private void parseTrailer(DataDictionary dd) throws InvalidMessage {
         StringField field = extractField(dd, trailer);
         while (field != null) {
@@ -838,7 +890,7 @@ public class Message extends FieldMap {
             field = extractField(dd, trailer);
         }
     }
-
+    // 判断是否是header字段
     static boolean isHeaderField(Field<?> field, DataDictionary dd) {
         return isHeaderField(field.getField())
                 || (dd != null && dd.isHeaderField(field.getField()));
@@ -909,41 +961,51 @@ public class Message extends FieldMap {
     public void pushBack(StringField field) {
         pushedBackField = field;
     }
-
+    // 负责从原始 FIX 报文字符串（messageData）当前游标位置（position）提取下一个 tag=value 字段并构造 StringField 的核心私有方法。
+    // 不仅处理常规以 SOH（ASCII 0x01，即 '\001'）分隔的字段，还专门处理 FIX 原始数据字段（Data Field，如 RawData(96)、XmlData(213)、Signature(89) 等）——这类字段的 value 内部可能直接包含 SOH 字节，因此必须结合对应的长度字段（字节数）来定位真正的字段结束 SOH。
+    // dataDictionary（DataDictionary）：数据字典，用于判断当前解析到的 tag 是否为原始数据字段（dataDictionary.isDataField(tag)）；可为 null。
+    // fields（FieldMap）：当前正在填充的字段容器（如 header、this 消息体或 Group），当遇到原始数据字段时，从 fields 中读取其对应的长度字段值（fields.getInt(lengthField)）。
     private StringField extractField(DataDictionary dataDictionary, FieldMap fields)
             throws InvalidMessage {
+        // 检查此前是否有通过 pushBack(...) 回退暂存的字段 pushedBackField。
+        // 若有，先取出存入局部常量 f，将 pushedBackField 清空为 null，然后立即返回 f，不再移动 position 重复扫描报文。
         if (pushedBackField != null) {
             final StringField f = pushedBackField;
             pushedBackField = null;
             return f;
         }
-
+        // 若当前扫描游标 position 已到达或超过 messageData 长度，说明报文已读取完毕，返回 null。
         if (position >= messageData.length()) {
             return null;
         }
-
+        // 从 position 开始查找第一个等号 '=' 的字符索引，存入 equalsOffset。
         final int equalsOffset = messageData.indexOf('=', position);
+        // 若未找到 '='（返回 -1），说明字段格式损坏，构造并抛出 InvalidMessage 异常。
         if (equalsOffset == -1) {
             throw MessageUtils.newInvalidMessageException("Equal sign not found in field in " + messageData, this);
         }
-
+        // 声明局部整型变量 tag，用于保存解析出的 FIX 标签编号。
         int tag;
         try {
+            // 截取 position 到 equalsOffset 之间的子串作为标签号
             tag = IntConverter.convert(messageData.substring(position, equalsOffset));
         } catch (final FieldConvertError e) {
             position = messageData.indexOf('\001', position + 1) + 1;
             throw MessageUtils.newInvalidMessageException("Bad tag format: " + e.getMessage() + " in " + messageData, this);
         }
-
+        // 从 equalsOffset + 1（字段值的起始位置）开始查找第一个 SOH 分隔符索引，作为初步的字段结束位置 sohOffset。
         int sohOffset = messageData.indexOf('\001', equalsOffset + 1);
         if (sohOffset == -1) {
             throw MessageUtils.newInvalidMessageException("SOH not found at end of field: " + tag + " in " + messageData, this);
         }
-
+        // 若提供了 dataDictionary 且 tag 是原始数据字段（如 FieldType.DATA）
+        // 进入长度驱动的 SOH 精确定位分支。
         if (dataDictionary != null && dataDictionary.isDataField(tag)) {
             /* Assume length field is 1 less. */
+            // 按 FIX 协议常规约定，多数数据字段（如 96=RawData、213=XmlData、351=EncodedIssuer）的长度字段标签号比数据字段小 1（如 95=RawDataLength、212=XmlDataLen、350=EncodedIssuerLen）。
             int lengthField = tag - 1;
             /* Special case for Signature which violates above assumption. */
+            // 处理特例：标签 89（Signature）的长度字段不是 88，而是标签 93（SignatureLength）。
             if (tag == 89) {
                 lengthField = 93;
             }
@@ -958,6 +1020,7 @@ public class Message extends FieldMap {
             // we find the real field-ending SOH by checking the encoded bytes length
             // (we avoid re-encoding when the chars length equals the bytes length, e.g. ASCII text,
             // by assuming the chars length is always smaller than the encoded bytes length)
+            // 注释说明了原因：fieldLength 是字节数，而原始数据内容可能内嵌 SOH 字符；对于 ASCII 等单字节编码，sohOffset - equalsOffset - 1（字符数）即可反映长度，若字符数小于 fieldLength 或按 CharsetSupport.getCharsetInstance() 编码后的字节数仍小于 fieldLength，说明当前 sohOffset 只是数据内部的 SOH 而非字段结尾。
             while (sohOffset - equalsOffset - 1 < fieldLength
                     && messageData.substring(equalsOffset + 1, sohOffset).getBytes(CharsetSupport.getCharsetInstance()).length < fieldLength) {
                 sohOffset = messageData.indexOf('\001', sohOffset + 1);
